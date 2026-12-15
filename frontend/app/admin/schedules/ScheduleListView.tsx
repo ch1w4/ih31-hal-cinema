@@ -1,5 +1,5 @@
 // 上映スケジュール（設計書 No.6）画面本体
-// 上映日（日／週）・スクリーン・作品名・上映状態で絞り込み、日付・スクリーン別に開始時刻順で表示する
+// 上映日（日／週）・スクリーン・作品名・上映状態で絞り込み、日付・スクリーン別に開始時刻順で表示する（GET /api/admin/showings）
 // 上映回を選択して「座席状況」「上映回変更」へ進む。上映回追加には表示中の上映日を引き継ぐ
 
 "use client";
@@ -13,38 +13,15 @@ import AdminDataTable, { type AdminColumn } from "@/components/admin/AdminDataTa
 import AdminButton from "@/components/admin/AdminButton";
 import AdminStatusBadge from "@/components/admin/AdminStatusBadge";
 import AdminNotice from "@/components/admin/AdminNotice";
+import AdminLoadError from "@/components/admin/AdminLoadError";
 import { ADMIN_MESSAGES } from "@/lib/adminMessages";
-import {
-  addDays,
-  adminScreens,
-  adminShows,
-  formatDateJa,
-  getAdminMovie,
-  getAdminScreen,
-  getSeatSummary,
-  isValidDate,
-  SHOW_STATUS_OPTIONS,
-  todayStr,
-  type AdminShow,
-} from "@/lib/adminMockData";
+import { SHOW_STATUS_OPTIONS } from "@/lib/adminConstants";
+import { fetchScreens, fetchShowings, type AdminShow } from "@/lib/adminApi";
+import { useAdminQuery } from "@/lib/useAdminQuery";
+import { addDays, formatDateJa, isValidDate, todayStr } from "@/lib/adminUtils";
 
 type ViewMode = "day" | "week";
 type Conditions = { showDate: string; viewMode: ViewMode; screenId: string; movieName: string; showStatus: string };
-
-function filterShows(c: Conditions): AdminShow[] {
-  const endDate = c.viewMode === "week" ? addDays(c.showDate, 6) : c.showDate;
-  const name = c.movieName.trim();
-  return adminShows
-    .filter((s) => s.showDate >= c.showDate && s.showDate <= endDate)
-    .filter((s) => !c.screenId || s.screenId === c.screenId)
-    .filter((s) => !c.showStatus || s.showStatus === c.showStatus)
-    .filter((s) => {
-      if (!name) return true;
-      const m = getAdminMovie(s.movieId);
-      return !!m && (m.movieTitle.includes(name) || m.movieTitleKana.includes(name));
-    })
-    .sort((a, b) => a.showDate.localeCompare(b.showDate) || a.screenId.localeCompare(b.screenId) || a.startAt.localeCompare(b.startAt));
-}
 
 export default function ScheduleListView({ initialDate, saved }: { initialDate?: string; saved?: string }) {
   const router = useRouter();
@@ -58,8 +35,15 @@ export default function ScheduleListView({ initialDate, saved }: { initialDate?:
   const [selectError, setSelectError] = useState("");
   const [notice, setNotice] = useState(saved === "created" ? ADMIN_MESSAGES.created : saved === "updated" ? ADMIN_MESSAGES.updated : "");
 
-  const rows = useMemo(() => filterShows(applied), [applied]);
-  // 日付ごとにまとめる
+  // 絞り込み用のスクリーン一覧（停止中・点検中も含めてすべて）
+  const screensQuery = useAdminQuery("screens:all", () => fetchScreens());
+  const screens = screensQuery.data?.items ?? [];
+
+  const query = useAdminQuery(`showings:${JSON.stringify(applied)}`, () =>
+    fetchShowings({ ...applied, movieName: applied.movieName.trim() }),
+  );
+  const rows = useMemo(() => query.data?.items ?? [], [query.data]);
+  // 日付ごとにまとめる（API が日付・スクリーン・開始時刻順で返す）
   const groups = useMemo(() => {
     const map = new Map<string, AdminShow[]>();
     rows.forEach((s) => map.set(s.showDate, [...(map.get(s.showDate) ?? []), s]));
@@ -71,8 +55,9 @@ export default function ScheduleListView({ initialDate, saved }: { initialDate?:
     if (!isValidDate(next.showDate)) return setDateError(ADMIN_MESSAGES.invalidDate("上映日"));
     setDateError("");
     setForm(next);
-    setApplied(next);
     setSelectedId(null);
+    if (JSON.stringify(next) === JSON.stringify(applied)) query.reload();
+    else setApplied(next);
   };
 
   // 前日・翌日（週表示のときは1週間ずつ移動）
@@ -91,22 +76,17 @@ export default function ScheduleListView({ initialDate, saved }: { initialDate?:
 
   const columns: AdminColumn<AdminShow>[] = [
     { key: "showId", header: "上映回ID", render: (s) => <span className="text-[12px] text-gray-400">{s.showId}</span> },
-    { key: "screenName", header: "スクリーン", render: (s) => getAdminScreen(s.screenId)?.screenName ?? "-" },
+    { key: "screenName", header: "スクリーン", render: (s) => s.screenName || "-" },
     { key: "startAt", header: "開始", render: (s) => <span className="font-medium text-white">{s.startAt}</span> },
     { key: "endAt", header: "終了", render: (s) => s.endAt },
-    { key: "movieTitle", header: "作品名", render: (s) => getAdminMovie(s.movieId)?.movieTitle ?? "-" },
+    { key: "movieTitle", header: "作品名", render: (s) => s.movieTitle || "-" },
     { key: "format", header: "形式", render: (s) => s.format },
-    {
-      key: "seatSummary",
-      header: "販売数／座席数",
-      render: (s) => {
-        const { sold, total } = getSeatSummary(s.showId);
-        return `${sold} / ${total}`;
-      },
-    },
+    { key: "seatSummary", header: "販売数／座席数", render: (s) => `${s.seatSummary.sold} / ${s.seatSummary.total}` },
     { key: "salesStatus", header: "販売状態", render: (s) => <AdminStatusBadge status={s.salesStatus} /> },
     { key: "showStatus", header: "上映状態", render: (s) => <AdminStatusBadge status={s.showStatus} /> },
   ];
+
+  const emptyMessage = query.loading ? "読み込み中..." : query.error ? "取得に失敗したため表示できません。" : ADMIN_MESSAGES.noData;
 
   return (
     <>
@@ -161,7 +141,7 @@ export default function ScheduleListView({ initialDate, saved }: { initialDate?:
         <AdminField label="スクリーン" htmlFor="screenId">
           <select id="screenId" name="screenId" value={form.screenId} onChange={set("screenId")} className="admin-input">
             <option value="">すべて</option>
-            {adminScreens.map((s) => (
+            {screens.map((s) => (
               <option key={s.screenId} value={s.screenId}>
                 {s.screenName}
               </option>
@@ -183,10 +163,13 @@ export default function ScheduleListView({ initialDate, saved }: { initialDate?:
         </div>
       </AdminSearchPanel>
 
+      {query.error && <AdminLoadError message={query.error} onReload={query.reload} />}
+
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-[13px] text-gray-400">
           {formatDateJa(applied.showDate)}
-          {applied.viewMode === "week" && ` 〜 ${formatDateJa(addDays(applied.showDate, 6))}`}　{rows.length}件
+          {applied.viewMode === "week" && ` 〜 ${formatDateJa(addDays(applied.showDate, 6))}`}
+          {query.loading ? <span className="animate-pulse">読み込み中...</span> : query.error ? "-" : `${rows.length}件`}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {selectError && <span className="admin-field-error mt-0">{selectError}</span>}
@@ -198,7 +181,7 @@ export default function ScheduleListView({ initialDate, saved }: { initialDate?:
       </div>
 
       {groups.length === 0 ? (
-        <AdminDataTable columns={columns} rows={[]} rowKey={(s) => s.showId} selectable />
+        <AdminDataTable columns={columns} rows={[]} rowKey={(s) => s.showId} selectable emptyMessage={emptyMessage} />
       ) : (
         <div className="space-y-6">
           {groups.map(([date, shows]) => (
