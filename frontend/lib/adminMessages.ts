@@ -17,10 +17,12 @@ export const ADMIN_MESSAGES = {
   loadError: "データの取得に失敗しました。時間をおいて再度お試しください。",
   notFound: (target: string) => `指定された${target}が見つかりません。`,
   noPermission: "この操作を行う権限がありません。",
+  saveError: "保存に失敗しました。時間をおいて再度お試しください。",
 
   // ---- 映画 ----
   runtimePositiveInt: "上映時間は1以上の整数で入力してください。",
   imageFormat: "画像は jpg / png / webp 形式のファイルを選択してください。",
+  imageSize: "画像は5MB以下のファイルを選択してください。",
   movieHasShows: "上映回が紐づいている作品は削除できません。公開状態の変更で管理してください。",
 
   // ---- 上映予定作品 ----

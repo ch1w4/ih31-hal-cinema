@@ -64,6 +64,11 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      # 管理画面 → 管理API の開発用トークン（backend の ADMIN_TOKEN / ADMIN_SEAT_TOKEN と同じ値）
+      # ビルド時に埋め込まれるため、値を変えたら docker compose build frontend し直すこと
+      args:
+        NEXT_PUBLIC_ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+        NEXT_PUBLIC_ADMIN_SEAT_TOKEN: ${ADMIN_SEAT_TOKEN:-dev-admin-seat-token}
     container_name: halcinema-frontend
     restart: unless-stopped
     environment:

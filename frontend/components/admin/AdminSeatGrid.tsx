@@ -4,7 +4,8 @@
 
 "use client";
 
-import { rowLabel, seatIdOf, type SeatCellType, type SeatLayout } from "@/lib/adminMockData";
+import type { SeatCellType, SeatLayout } from "@/lib/adminConstants";
+import { rowLabel, seatIdOf } from "@/lib/adminUtils";
 
 type Props = {
   layout: SeatLayout;
