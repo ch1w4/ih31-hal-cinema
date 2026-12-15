@@ -34,6 +34,14 @@ try:
 except Exception as e:
     print(f"[chatbot] 読み込みエラー: {e}")
 
+try:
+    from admin_api import admin_bp, uploads_bp
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(uploads_bp)
+    print("[admin] 管理API (/api/admin/*) とポスター画像配信 (/uploads/posters/*) を登録しました")
+except Exception as e:
+    print(f"[admin] 読み込みエラー: {e}")
+
 
 # ==================================================
 # 上映日の自動ローテーション
@@ -412,6 +420,8 @@ def api_movies():
             rows = (db.query(Movie)
                     .filter((Movie.end_date >= today) | (Movie.end_date == None))
                     .filter(Movie.release_date <= today)
+                    # 管理画面で「非公開」にした作品は出さない
+                    .filter((Movie.release_status == None) | (Movie.release_status != "非公開"))
                     .order_by(Movie.ranking)
                     .all())
             return jsonify([_movie_to_dict(m) for m in rows])
@@ -432,6 +442,8 @@ def api_movies_coming_soon():
             today = date.today()
             rows = (db.query(Movie)
                     .filter(Movie.release_date > today)
+                    # 管理画面で「非公開」にした作品は出さない
+                    .filter((Movie.release_status == None) | (Movie.release_status != "非公開"))
                     .order_by(Movie.release_date)
                     .all())
             return jsonify([_movie_to_dict(m) for m in rows])
@@ -615,9 +627,24 @@ def api_find_showing():
                   .all())
         booked_seats = [f"{bs.seat.seat_row}-{bs.seat.seat_col}" for bs in booked]
 
+        # 管理画面で販売停止にした座席（上映回ごと・恒久）や、通路・無効席も選べないようにする
+        booked_seats += _unavailable_seat_keys(db, showing)
+        booked_seats = list(dict.fromkeys(booked_seats))
+
         return jsonify({"showingId": showing.showing_id, "bookedSeats": booked_seats})
     finally:
         db.close()
+
+
+def _unavailable_seat_keys(db, showing):
+    """販売停止中（seat_blocks・seats.sales_stopped）と、通路・無効席の座席キー（"A-1" 形式）"""
+    from models import Seat, SeatBlock
+    blocked_ids = {b.seat_id for b in db.query(SeatBlock.seat_id).filter(SeatBlock.showing_id == showing.showing_id).all()}
+    keys = []
+    for seat in db.query(Seat).filter(Seat.screen_id == showing.screen_id).all():
+        if seat.seat_id in blocked_ids or seat.sales_stopped or (seat.seat_type or "seat") != "seat":
+            keys.append(f"{seat.seat_row}-{seat.seat_col}")
+    return keys
 
 
 @app.route("/api/bookings", methods=["POST"])
@@ -656,9 +683,16 @@ def api_create_booking():
 
     db = _get_db()
     try:
-        showing = db.query(Showing).filter(Showing.showing_id == showing_id).first()
+        # 上映回の行をロックし、管理画面の販売停止と同時に処理されないようにする
+        showing = db.query(Showing).filter(Showing.showing_id == showing_id).with_for_update().first()
         if not showing:
             return jsonify({"error": "上映が見つかりません"}), 404
+
+        # 管理画面で販売停止にした座席・通路・無効席は予約できない
+        unavailable = set(_unavailable_seat_keys(db, showing))
+        if any(seat_key in unavailable for seat_key in seats):
+            db.rollback()
+            return jsonify({"error": "選択した座席は現在販売しておりません。別の座席をお選びください。"}), 409
 
         # 会員ルックアップ（なければ作成）
         member = None

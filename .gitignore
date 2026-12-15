@@ -47,3 +47,5 @@ __pycache__/
 
 # gguf_ollama学習教師データ
 *.gguf
+# 管理画面からアップロードしたポスター画像
+backend/uploads/
