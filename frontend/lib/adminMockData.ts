@@ -21,6 +21,10 @@ export const ADMIN_MOCK_USER = {
 // 取得失敗表示の確認用。true にするとダッシュボードが「取得失敗」の表示になる
 export const ADMIN_MOCK_SETTINGS = {
   simulateLoadError: false,
+  // 架空の上映回・予約（デモ用）を自動生成するか。
+  // false の間は上映回・予約が 0件 になり、ダッシュボード等の集計もすべて 0 になる
+  // （API 接続までの間、実データと誤解される架空の数字を出さないため）
+  generateDemoShows: false,
 };
 
 export const RATING_OPTIONS = ["G", "PG12", "R15+", "R18+"] as const;
@@ -569,7 +573,7 @@ function generateShows(): AdminShow[] {
   return shows;
 }
 
-export const adminShows: AdminShow[] = generateShows();
+export const adminShows: AdminShow[] = ADMIN_MOCK_SETTINGS.generateDemoShows ? generateShows() : [];
 
 export function getAdminShow(showId: string): AdminShow | undefined {
   return adminShows.find((s) => s.showId === showId);
