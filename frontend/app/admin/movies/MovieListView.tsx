@@ -4,7 +4,7 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import AdminSearchPanel from "@/components/admin/AdminSearchPanel";
@@ -14,16 +14,12 @@ import AdminButton from "@/components/admin/AdminButton";
 import AdminStatusBadge from "@/components/admin/AdminStatusBadge";
 import AdminNotice from "@/components/admin/AdminNotice";
 import { AdminDialog } from "@/components/admin/AdminDialog";
+import AdminLoadError from "@/components/admin/AdminLoadError";
 import { ADMIN_MESSAGES } from "@/lib/adminMessages";
-import {
-  adminMovies,
-  countShowsOfMovie,
-  getAdminMovie,
-  getShowingStatus,
-  RELEASE_STATUS_OPTIONS,
-  SHOWING_STATUS_OPTIONS,
-  type AdminMovie,
-} from "@/lib/adminMockData";
+import { RELEASE_STATUS_OPTIONS, SHOWING_STATUS_OPTIONS } from "@/lib/adminConstants";
+import { fetchMovies, type AdminMovie } from "@/lib/adminApi";
+import { useAdminQuery } from "@/lib/useAdminQuery";
+import { slashDate } from "@/lib/adminUtils";
 
 type Conditions = {
   movieName: string;
@@ -34,19 +30,6 @@ type Conditions = {
 };
 
 const EMPTY_CONDITIONS: Conditions = { movieName: "", releaseStatus: "", releaseDateFrom: "", releaseDateTo: "", showingStatus: "" };
-
-function filterMovies(c: Conditions): AdminMovie[] {
-  const name = c.movieName.trim();
-  return adminMovies
-    .filter((m) => !name || m.movieTitle.includes(name) || m.movieTitleKana.includes(name))
-    .filter((m) => !c.releaseStatus || m.releaseStatus === c.releaseStatus)
-    .filter((m) => !c.releaseDateFrom || m.releaseDate >= c.releaseDateFrom)
-    .filter((m) => !c.releaseDateTo || m.releaseDate <= c.releaseDateTo)
-    .filter((m) => !c.showingStatus || getShowingStatus(m) === c.showingStatus)
-    // 初期表示・検索結果ともに公開日順（古い順）
-    .sort((a, b) => a.releaseDate.localeCompare(b.releaseDate));
-}
-
 export default function MovieListView({ saved }: { saved?: string }) {
   const router = useRouter();
   const [form, setForm] = useState<Conditions>(EMPTY_CONDITIONS);
@@ -57,8 +40,12 @@ export default function MovieListView({ saved }: { saved?: string }) {
   const [detailOpen, setDetailOpen] = useState(false);
   const [notice, setNotice] = useState(saved === "created" ? ADMIN_MESSAGES.created : saved === "updated" ? ADMIN_MESSAGES.updated : "");
 
-  const rows = useMemo(() => filterMovies(applied), [applied]);
-  const selected = selectedId ? getAdminMovie(selectedId) : undefined;
+  // 検索条件は API に渡して絞り込む（公開日順で返ってくる）
+  const query = useAdminQuery(`movies:${JSON.stringify(applied)}`, () =>
+    fetchMovies({ ...applied, movieName: applied.movieName.trim() }),
+  );
+  const rows = query.data?.items ?? [];
+  const selected = selectedId ? rows.find((m) => m.movieId === selectedId) : undefined;
 
   const set = (key: keyof Conditions) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -89,12 +76,12 @@ export default function MovieListView({ saved }: { saved?: string }) {
   const columns: AdminColumn<AdminMovie>[] = [
     { key: "movieId", header: "作品ID", render: (m) => <span className="text-gray-400">{m.movieId}</span> },
     { key: "movieTitle", header: "作品名", render: (m) => <span className="font-medium text-white">{m.movieTitle}</span> },
-    { key: "releaseDate", header: "公開日", render: (m) => m.releaseDate.replace(/-/g, "/") },
+    { key: "releaseDate", header: "公開日", render: (m) => slashDate(m.releaseDate) },
     { key: "runtimeMinutes", header: "上映時間", render: (m) => `${m.runtimeMinutes}分` },
-    { key: "rating", header: "レーティング", render: (m) => <AdminStatusBadge status={m.rating} tone="gold" /> },
+    { key: "rating", header: "レーティング", render: (m) => (m.rating ? <AdminStatusBadge status={m.rating} tone="gold" /> : "-") },
     { key: "releaseStatus", header: "公開状態", render: (m) => <AdminStatusBadge status={m.releaseStatus} /> },
-    { key: "showingStatus", header: "上映状態", render: (m) => <AdminStatusBadge status={getShowingStatus(m)} /> },
-    { key: "updatedAt", header: "更新日時", render: (m) => <span className="text-gray-400">{m.updatedAt.replace(/-/g, "/")}</span> },
+    { key: "showingStatus", header: "上映状態", render: (m) => <AdminStatusBadge status={m.showingStatus} /> },
+    { key: "updatedAt", header: "更新日時", render: (m) => <span className="text-gray-400">{m.updatedAt ? m.updatedAt.replace(/-/g, "/") : "-"}</span> },
   ];
 
   return (
@@ -146,8 +133,12 @@ export default function MovieListView({ saved }: { saved?: string }) {
         </div>
       </AdminSearchPanel>
 
+      {query.error && <AdminLoadError message={query.error} onReload={query.reload} />}
+
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] text-gray-400">{rows.length}件（公開日順）</p>
+        <p className="text-[13px] text-gray-400">
+          {query.loading ? <span className="animate-pulse">読み込み中...</span> : query.error ? "-" : `${rows.length}件（公開日順）`}
+        </p>
         <div className="flex items-center gap-2">
           {selectError && <span className="admin-field-error mt-0">{selectError}</span>}
           <AdminButton onClick={() => requireSelection(() => setDetailOpen(true))}>詳細</AdminButton>
@@ -167,6 +158,7 @@ export default function MovieListView({ saved }: { saved?: string }) {
           setSelectedId(id);
           setSelectError("");
         }}
+        emptyMessage={query.loading ? "読み込み中..." : query.error ? "取得に失敗したため表示できません。" : ADMIN_MESSAGES.noData}
       />
 
       <p className="mt-3 text-[12px] text-gray-500">※ {ADMIN_MESSAGES.movieHasShows}</p>
@@ -196,21 +188,21 @@ export default function MovieListView({ saved }: { saved?: string }) {
 
 /** 作品詳細の表示（上映予定作品画面からも使う） */
 export function MovieDetail({ movie }: { movie: AdminMovie }) {
-  const showCount = countShowsOfMovie(movie.movieId);
+  const showCount = movie.showCount;
   const items: [string, string][] = [
     ["作品ID", movie.movieId],
     ["作品名カナ", movie.movieTitleKana || "-"],
-    ["公開日", `${movie.releaseDate.replace(/-/g, "/")} 〜 ${movie.releaseEndDate.replace(/-/g, "/")}`],
+    ["公開日", `${slashDate(movie.releaseDate)} 〜 ${slashDate(movie.releaseEndDate)}`],
     ["上映時間", `${movie.runtimeMinutes}分`],
-    ["レーティング", movie.rating],
-    ["ジャンル", movie.genre || "-"],
-    ["上映形式", movie.formats.join(" / ")],
+    ["レーティング", movie.rating || "-"],
+    ["ジャンル", movie.genres.length > 0 ? movie.genres.join("、") : "-"],
+    ["上映形式", movie.formats.length > 0 ? movie.formats.join(" / ") : "-"],
     ["監督", movie.director || "-"],
     ["キャスト", movie.cast ? movie.cast.split("\n").join("、") : "-"],
     ["配給", movie.distributor || "-"],
     ["公開状態", movie.releaseStatus],
     ["上映回数", `${showCount}回`],
-    ["更新日時", movie.updatedAt.replace(/-/g, "/")],
+    ["更新日時", movie.updatedAt ? movie.updatedAt.replace(/-/g, "/") : "-"],
   ];
   return (
     <div className="flex flex-col gap-5 sm:flex-row">
