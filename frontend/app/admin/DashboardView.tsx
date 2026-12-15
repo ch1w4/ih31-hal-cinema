@@ -4,61 +4,39 @@
 
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import AdminButton from "@/components/admin/AdminButton";
 import AdminField, { inputClass } from "@/components/admin/AdminField";
 import AdminDataTable, { type AdminColumn } from "@/components/admin/AdminDataTable";
 import AdminStatusBadge from "@/components/admin/AdminStatusBadge";
-import AdminNotice from "@/components/admin/AdminNotice";
+import AdminLoadError from "@/components/admin/AdminLoadError";
 import { ADMIN_MESSAGES } from "@/lib/adminMessages";
-import {
-  adminMovies,
-  countShowsOfMovie,
-  formatDateJa,
-  getAdminMovie,
-  getAdminScreen,
-  getPreparationStatus,
-  getSeatSummary,
-  isValidDate,
-  loadDashboard,
-  todayStr,
-  type AdminShow,
-  type DashboardData,
-} from "@/lib/adminMockData";
-
-type LoadState = { status: "loading" } | { status: "error" } | { status: "ok"; data: DashboardData };
+import { fetchDashboard, type AdminShow } from "@/lib/adminApi";
+import { useAdminQuery } from "@/lib/useAdminQuery";
+import { formatDateJa, isValidDate, todayStr } from "@/lib/adminUtils";
 
 export default function DashboardView() {
   const router = useRouter();
   const [targetDate, setTargetDate] = useState(todayStr());
   const [appliedDate, setAppliedDate] = useState(todayStr()); // 集計済みの対象日
   const [dateError, setDateError] = useState("");
-  const [state, setState] = useState<LoadState>({ status: "loading" });
   const [selectedShowId, setSelectedShowId] = useState<string | null>(null);
   const [selectError, setSelectError] = useState("");
 
-  const reload = useCallback((date: string) => {
-    setState({ status: "loading" });
-    setAppliedDate(date);
-    setSelectedShowId(null);
-    loadDashboard(date)
-      .then((data) => setState({ status: "ok", data }))
-      .catch(() => setState({ status: "error" }));
-  }, []);
-
-  // 初期表示：本日分を集計
-  useEffect(() => {
-    reload(todayStr());
-  }, [reload]);
+  // 初期表示は本日分。対象日を変更すると appliedDate が変わり、取得し直す
+  const query = useAdminQuery(`dashboard:${appliedDate}`, () => fetchDashboard(appliedDate));
+  const state = query.loading ? "loading" : query.error ? "error" : "ok";
 
   // 対象日変更（再集計）
   const handleChangeDate = () => {
     if (!targetDate) return setDateError(ADMIN_MESSAGES.required("対象日"));
     if (!isValidDate(targetDate)) return setDateError(ADMIN_MESSAGES.invalidDate("対象日"));
     setDateError("");
-    reload(targetDate);
+    setSelectedShowId(null);
+    if (targetDate === appliedDate) query.reload();
+    else setAppliedDate(targetDate);
   };
 
   // 座席・予約状況：上映回の選択が必須
@@ -69,25 +47,15 @@ export default function DashboardView() {
 
   const columns: AdminColumn<AdminShow>[] = [
     { key: "showStartAt", header: "開始時刻", render: (s) => <span className="font-medium text-white">{s.startAt}</span> },
-    { key: "movieTitle", header: "作品名", render: (s) => getAdminMovie(s.movieId)?.movieTitle ?? "-" },
-    { key: "screenName", header: "スクリーン", render: (s) => getAdminScreen(s.screenId)?.screenName ?? "-" },
-    {
-      key: "seatSummary",
-      header: "販売数／座席数",
-      render: (s) => {
-        const { sold, total } = getSeatSummary(s.showId);
-        return `${sold} / ${total}`;
-      },
-    },
+    { key: "movieTitle", header: "作品名", render: (s) => s.movieTitle || "-" },
+    { key: "screenName", header: "スクリーン", render: (s) => s.screenName || "-" },
+    { key: "seatSummary", header: "販売数／座席数", render: (s) => `${s.seatSummary.sold} / ${s.seatSummary.total}` },
     { key: "showStatus", header: "上映状態", render: (s) => <AdminStatusBadge status={s.showStatus} /> },
   ];
 
   const today = todayStr();
-  const upcomingMovies = adminMovies
-    .filter((m) => m.releaseDate > today && m.releaseStatus !== "非公開")
-    .sort((a, b) => a.releaseDate.localeCompare(b.releaseDate));
-
-  const data = state.status === "ok" ? state.data : null;
+  const data = state === "ok" ? query.data : null;
+  const upcomingMovies = data?.upcomingMovies ?? [];
   const stats = [
     { key: "showCount", label: "上映回数", value: data ? `${data.showCount}` : "-", unit: "回" },
     { key: "soldSeatCount", label: "販売席数", value: data ? data.soldSeatCount.toLocaleString() : "-", unit: "席" },
@@ -130,18 +98,14 @@ export default function DashboardView() {
         <AdminButton variant="primary" onClick={handleChangeDate} className={dateError ? "sm:mb-6" : ""}>
           対象日変更（再集計）
         </AdminButton>
-        {state.status === "ok" && (
+        {state === "ok" && (
           <p className={`text-[13px] text-gray-500 sm:ml-auto ${dateError ? "sm:mb-6" : "sm:mb-2"}`}>
             集計対象：{formatDateJa(appliedDate)}
           </p>
         )}
       </div>
 
-      {state.status === "error" && (
-        <AdminNotice tone="error" className="mb-5">
-          {ADMIN_MESSAGES.loadError}
-        </AdminNotice>
-      )}
+      {state === "error" && <AdminLoadError message={query.error} onReload={query.reload} />}
 
       {/* 集計カード */}
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -149,8 +113,8 @@ export default function DashboardView() {
           <div key={s.key} className="admin-panel" data-name={s.key}>
             <p className="mb-2 text-[13px] tracking-[0.08em] text-gray-400">{s.label}</p>
             <p className="admin-stat-value">
-              {state.status === "loading" ? <span className="animate-pulse text-gray-600">…</span> : s.value}
-              {s.unit && state.status === "ok" && <span className="ml-1 text-[14px] font-normal text-gray-400">{s.unit}</span>}
+              {state === "loading" ? <span className="animate-pulse text-gray-600">…</span> : s.value}
+              {s.unit && state === "ok" && <span className="ml-1 text-[14px] font-normal text-gray-400">{s.unit}</span>}
             </p>
           </div>
         ))}
@@ -169,8 +133,8 @@ export default function DashboardView() {
               ))}
             </div>
           </div>
-          {state.status === "loading" && <div className="text-sm text-gray-400 animate-pulse">読み込み中...</div>}
-          {state.status === "error" && <div className="admin-table-wrap py-8 text-center text-[13px] text-gray-500">取得に失敗したため表示できません。</div>}
+          {state === "loading" && <div className="text-sm text-gray-400 animate-pulse">読み込み中...</div>}
+          {state === "error" && <div className="admin-table-wrap py-8 text-center text-[13px] text-gray-500">取得に失敗したため表示できません。</div>}
           {data && (
             <>
               <AdminDataTable
@@ -199,7 +163,11 @@ export default function DashboardView() {
         <section>
           <h2 className="mb-3 text-[17px] font-bold text-white">公開予定作品</h2>
           <div className="admin-panel space-y-3 p-4" data-name="upcomingMovies">
-            {upcomingMovies.length === 0 ? (
+            {state === "loading" ? (
+              <p className="text-[13px] text-gray-400 animate-pulse">読み込み中...</p>
+            ) : state === "error" ? (
+              <p className="text-[13px] text-gray-500">取得に失敗したため表示できません。</p>
+            ) : upcomingMovies.length === 0 ? (
               <p className="text-[13px] text-gray-500">公開予定の作品は 0件 です。</p>
             ) : (
               upcomingMovies.map((m) => (
@@ -207,10 +175,10 @@ export default function DashboardView() {
                   <div className="min-w-0">
                     <p className="truncate text-[14px] text-white">{m.movieTitle}</p>
                     <p className="text-[12px] text-gray-500">
-                      公開日 {formatDateJa(m.releaseDate)}／上映回 {countShowsOfMovie(m.movieId)}回
+                      公開日 {formatDateJa(m.releaseDate)}／上映回 {m.showCount}回
                     </p>
                   </div>
-                  <AdminStatusBadge status={getPreparationStatus(m)} />
+                  <AdminStatusBadge status={m.preparationStatus} />
                 </div>
               ))
             )}
