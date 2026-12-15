@@ -4,6 +4,7 @@ from sqlalchemy import (
     BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text, Time,
     UniqueConstraint, func
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database import Base
 
@@ -45,6 +46,12 @@ class Movie(Base):
     poster_path:  Mapped[Optional[str]] = mapped_column(String(255))
     poster_color: Mapped[Optional[str]] = mapped_column(String(20))
     ranking:      Mapped[Optional[int]] = mapped_column(Integer)
+    # ↓ 管理者機能で追加（db/admin_migration.sql）
+    title_kana:     Mapped[Optional[str]]      = mapped_column(String(255))
+    distributor:    Mapped[Optional[str]]      = mapped_column(String(100))
+    release_status: Mapped[Optional[str]]      = mapped_column(String(10))   # 公開予定/公開中/公開終了/非公開（NULL は API で補完）
+    staff_note:     Mapped[Optional[str]]      = mapped_column(Text)
+    updated_at:     Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now())
 
     genres:   Mapped[List["MovieGenre"]] = relationship(back_populates="movie", cascade="all, delete-orphan")
     casts:    Mapped[List["MovieCast"]]  = relationship(back_populates="movie", cascade="all, delete-orphan")
@@ -86,6 +93,15 @@ class Screen(Base):
     screen_id:   Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name:        Mapped[str] = mapped_column(String(50), nullable=False)
     screen_type: Mapped[str] = mapped_column(String(10), nullable=False)  # large/medium/small
+    # ↓ 管理者機能で追加（db/admin_migration.sql）
+    screen_no:         Mapped[Optional[int]]  = mapped_column(Integer, unique=True)
+    formats:           Mapped[str]            = mapped_column(String(100), nullable=False, default="2D", server_default="2D")  # カンマ区切り
+    equipment:         Mapped[str]            = mapped_column(String(255), nullable=False, default="", server_default="")     # カンマ区切り
+    business_open:     Mapped[time]           = mapped_column(Time, nullable=False, default=time(8, 0), server_default="08:00")
+    business_close:    Mapped[time]           = mapped_column(Time, nullable=False, default=time(23, 59), server_default="23:59")
+    operation_status:  Mapped[str]            = mapped_column(String(10), nullable=False, default="稼働中", server_default="稼働中")  # 稼働中/停止中/点検中
+    maintenance_start: Mapped[Optional[date]] = mapped_column(Date)
+    maintenance_end:   Mapped[Optional[date]] = mapped_column(Date)
 
     seats:    Mapped[List["Seat"]]    = relationship(back_populates="screen")
     showings: Mapped[List["Showing"]] = relationship(back_populates="screen")
@@ -99,6 +115,9 @@ class Seat(Base):
     screen_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("screens.screen_id"), nullable=False)
     seat_row:  Mapped[str] = mapped_column(String(2), nullable=False)
     seat_col:  Mapped[int] = mapped_column(Integer, nullable=False)
+    # ↓ 管理者機能で追加（db/admin_migration.sql）
+    seat_type:     Mapped[str]  = mapped_column(String(10), nullable=False, default="seat", server_default="seat")  # seat/aisle/disabled
+    sales_stopped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
     screen:        Mapped["Screen"]           = relationship(back_populates="seats")
     booking_seats: Mapped[List["BookingSeat"]] = relationship(back_populates="seat")
@@ -117,6 +136,12 @@ class Showing(Base):
     screen_id:  Mapped[int]  = mapped_column(BigInteger, ForeignKey("screens.screen_id"), nullable=False)
     show_date:  Mapped[date] = mapped_column(Date, nullable=False)
     start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    # ↓ 管理者機能で追加（db/admin_migration.sql）
+    format:         Mapped[str]                = mapped_column(String(10), nullable=False, default="2D", server_default="2D")
+    end_time:       Mapped[Optional[time]]     = mapped_column(Time)        # 開始＋上映時間＋入替時間
+    sales_start_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    sales_end_at:   Mapped[Optional[datetime]] = mapped_column(DateTime)
+    status:         Mapped[Optional[str]]      = mapped_column(String(10))  # 準備中/上映前/上映中/上映終了
 
     movie:         Mapped["Movie"]             = relationship(back_populates="showings")
     screen:        Mapped["Screen"]            = relationship(back_populates="showings")
@@ -308,3 +333,32 @@ class Campaign(Base):
     category:     Mapped[str]           = mapped_column(String(20), nullable=False)
     image_path:   Mapped[Optional[str]] = mapped_column(String(255))
     accent_color: Mapped[Optional[str]] = mapped_column(String(20))
+
+
+# ──────────────────────────────────────────────
+# 管理者機能（db/admin_migration.sql）
+# ──────────────────────────────────────────────
+
+class SeatBlock(Base):
+    """上映回ごとの座席の販売停止。行がある = その上映回でその座席は販売停止"""
+    __tablename__ = "seat_blocks"
+    __table_args__ = (UniqueConstraint("showing_id", "seat_id"),)
+
+    block_id:   Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    showing_id: Mapped[int]      = mapped_column(BigInteger, ForeignKey("showings.showing_id", ondelete="CASCADE"), nullable=False)
+    seat_id:    Mapped[int]      = mapped_column(BigInteger, ForeignKey("seats.seat_id", ondelete="CASCADE"), nullable=False)
+    reason:     Mapped[str]      = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+class AdminAuditLog(Base):
+    """管理操作の監査ログ（座席の販売停止・解除、スクリーン稼働状態の変更など）"""
+    __tablename__ = "admin_audit_logs"
+
+    log_id:      Mapped[int]            = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    action:      Mapped[str]            = mapped_column(String(50), nullable=False)
+    target_type: Mapped[str]            = mapped_column(String(30), nullable=False)
+    target_id:   Mapped[str]            = mapped_column(String(50), nullable=False)
+    reason:      Mapped[Optional[str]]  = mapped_column(Text)
+    detail:      Mapped[Optional[dict]] = mapped_column(JSONB)
+    created_at:  Mapped[datetime]       = mapped_column(DateTime, nullable=False, server_default=func.now())

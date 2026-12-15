@@ -1,6 +1,6 @@
 // 管理者画面 共通レイアウト（/admin 配下の全画面）
 // 左にサイドメニュー、右にメイン領域を置く
-// ※認証は未実装（今回は画面のみ）。権限の切り替えは lib/adminMockData.ts の ADMIN_MOCK_USER で行う
+// ※管理者ログインは未実装。管理API の認証は開発用の固定トークン（lib/adminApi.ts 参照）で行っている
 
 import type { Metadata } from "next";
 import AdminSidebar from "@/components/admin/AdminSidebar";

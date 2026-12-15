@@ -19,7 +19,16 @@ CREATE TABLE IF NOT EXISTS cast_members (
 CREATE TABLE IF NOT EXISTS screens (
     screen_id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name        VARCHAR(50) NOT NULL,
-    screen_type VARCHAR(10) NOT NULL  -- large/medium/small
+    screen_type VARCHAR(10) NOT NULL,  -- large/medium/small
+    -- ↓ 管理者機能で追加（admin_migration.sql と同じ内容）
+    screen_no         INTEGER UNIQUE,
+    formats           VARCHAR(100) NOT NULL DEFAULT '2D',      -- カンマ区切り 2D/3D/IMAX/4DX
+    equipment         VARCHAR(255) NOT NULL DEFAULT '',        -- カンマ区切り
+    business_open     TIME NOT NULL DEFAULT '08:00',
+    business_close    TIME NOT NULL DEFAULT '23:59',
+    operation_status  VARCHAR(10) NOT NULL DEFAULT '稼働中',   -- 稼働中/停止中/点検中
+    maintenance_start DATE,
+    maintenance_end   DATE
 );
 
 -- 映画
@@ -35,7 +44,13 @@ CREATE TABLE IF NOT EXISTS movies (
     end_date     DATE,
     poster_path  VARCHAR(255),
     poster_color VARCHAR(20),      -- グラデーション背景色（例: #1a3a5c）
-    ranking      INTEGER           -- 表示順（任意）
+    ranking      INTEGER,          -- 表示順（任意）
+    -- ↓ 管理者機能で追加（admin_migration.sql と同じ内容）
+    title_kana     VARCHAR(255),
+    distributor    VARCHAR(100),
+    release_status VARCHAR(10),    -- 公開予定/公開中/公開終了/非公開（NULL は API が公開日から補完）
+    staff_note     TEXT,           -- 担当メモ
+    updated_at     TIMESTAMP DEFAULT now()
 );
 
 -- 映画×ジャンル（多対多）
@@ -60,6 +75,9 @@ CREATE TABLE IF NOT EXISTS seats (
     screen_id   BIGINT NOT NULL REFERENCES screens(screen_id),
     seat_row    VARCHAR(2) NOT NULL,   -- A〜I
     seat_col    INTEGER NOT NULL,
+    -- ↓ 管理者機能で追加（admin_migration.sql と同じ内容）
+    seat_type     VARCHAR(10) NOT NULL DEFAULT 'seat',  -- seat/aisle/disabled
+    sales_stopped BOOLEAN NOT NULL DEFAULT FALSE,       -- スクリーン単位の恒久的な販売停止
     UNIQUE (screen_id, seat_row, seat_col)
 );
 
@@ -125,6 +143,12 @@ CREATE TABLE IF NOT EXISTS showings (
     screen_id   BIGINT NOT NULL REFERENCES screens(screen_id),
     show_date   DATE NOT NULL,
     start_time  TIME NOT NULL,
+    -- ↓ 管理者機能で追加（admin_migration.sql と同じ内容）
+    format         VARCHAR(10) NOT NULL DEFAULT '2D',
+    end_time       TIME,          -- 開始＋上映時間＋入替時間
+    sales_start_at TIMESTAMP,
+    sales_end_at   TIMESTAMP,
+    status         VARCHAR(10),   -- 準備中/上映前/上映中/上映終了
     UNIQUE (screen_id, show_date, start_time)
 );
 
@@ -191,6 +215,29 @@ CREATE TABLE IF NOT EXISTS notifications (
     sent_at         TIMESTAMP,
     is_read         BOOLEAN NOT NULL DEFAULT FALSE
 );
+
+-- 上映回ごとの座席の販売停止（管理者機能で追加）
+CREATE TABLE IF NOT EXISTS seat_blocks (
+    block_id    BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    showing_id  BIGINT NOT NULL REFERENCES showings(showing_id) ON DELETE CASCADE,
+    seat_id     BIGINT NOT NULL REFERENCES seats(seat_id) ON DELETE CASCADE,
+    reason      TEXT NOT NULL,
+    created_at  TIMESTAMP NOT NULL DEFAULT now(),
+    UNIQUE (showing_id, seat_id)
+);
+
+-- 管理操作の監査ログ（管理者機能で追加）
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+    log_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    action      VARCHAR(50) NOT NULL,
+    target_type VARCHAR(30) NOT NULL,
+    target_id   VARCHAR(50) NOT NULL,
+    reason      TEXT,
+    detail      JSONB,
+    created_at  TIMESTAMP NOT NULL DEFAULT now()
+);
+
+-- ※ 既存行の補完・CHECK 制約・残りのインデックスは admin_migration.sql（initdb の 04）で行う
 
 
 -- =============================================

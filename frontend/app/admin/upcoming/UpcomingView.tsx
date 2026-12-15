@@ -1,10 +1,10 @@
 // 上映予定作品（設計書 No.5）画面本体
-// 公開前の作品について、作品情報の登録状況と上映回の準備状況を一覧で確認する
+// 公開前の作品について、作品情報の登録状況と上映回の準備状況を一覧で確認する（GET /api/admin/upcoming）
 // 作品情報が不足している作品は不足項目を表示し、「上映回追加」ボタンを無効化する
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import AdminSearchPanel from "@/components/admin/AdminSearchPanel";
@@ -12,35 +12,17 @@ import AdminField, { inputClass } from "@/components/admin/AdminField";
 import AdminDataTable, { type AdminColumn } from "@/components/admin/AdminDataTable";
 import AdminButton from "@/components/admin/AdminButton";
 import AdminStatusBadge from "@/components/admin/AdminStatusBadge";
+import AdminLoadError from "@/components/admin/AdminLoadError";
 import { AdminDialog } from "@/components/admin/AdminDialog";
 import { ADMIN_MESSAGES } from "@/lib/adminMessages";
-import {
-  adminMovies,
-  countShowsOfMovie,
-  getAdminMovie,
-  getMissingProfileItems,
-  getPreparationStatus,
-  getShowPreparation,
-  PREPARATION_STATUS_OPTIONS,
-  todayStr,
-  type AdminMovie,
-} from "@/lib/adminMockData";
+import { PREPARATION_STATUS_OPTIONS } from "@/lib/adminConstants";
+import { fetchUpcoming, type AdminMovie } from "@/lib/adminApi";
+import { useAdminQuery } from "@/lib/useAdminQuery";
+import { slashDate } from "@/lib/adminUtils";
 import { MovieDetail } from "../movies/MovieListView";
 
 type Conditions = { releaseDateFrom: string; releaseDateTo: string; movieName: string; preparationStatus: string };
 const EMPTY: Conditions = { releaseDateFrom: "", releaseDateTo: "", movieName: "", preparationStatus: "" };
-
-function filterUpcoming(c: Conditions): AdminMovie[] {
-  const today = todayStr();
-  const name = c.movieName.trim();
-  return adminMovies
-    .filter((m) => m.releaseDate > today && m.releaseStatus !== "公開終了")
-    .filter((m) => !name || m.movieTitle.includes(name) || m.movieTitleKana.includes(name))
-    .filter((m) => !c.releaseDateFrom || m.releaseDate >= c.releaseDateFrom)
-    .filter((m) => !c.releaseDateTo || m.releaseDate <= c.releaseDateTo)
-    .filter((m) => !c.preparationStatus || getPreparationStatus(m) === c.preparationStatus)
-    .sort((a, b) => a.releaseDate.localeCompare(b.releaseDate));
-}
 
 export default function UpcomingView() {
   const router = useRouter();
@@ -51,9 +33,13 @@ export default function UpcomingView() {
   const [selectError, setSelectError] = useState("");
   const [detailOpen, setDetailOpen] = useState(false);
 
-  const rows = useMemo(() => filterUpcoming(applied), [applied]);
-  const selected = selectedId ? getAdminMovie(selectedId) : undefined;
-  const selectedMissing = selected ? getMissingProfileItems(selected) : [];
+  // 検索条件は API に渡して絞り込む（公開日順で返ってくる）
+  const query = useAdminQuery(`upcoming:${JSON.stringify(applied)}`, () =>
+    fetchUpcoming({ ...applied, movieName: applied.movieName.trim() }),
+  );
+  const rows = query.data?.items ?? [];
+  const selected = selectedId ? rows.find((m) => m.movieId === selectedId) : undefined;
+  const selectedMissing = selected ? selected.missingItems : [];
 
   const set = (key: keyof Conditions) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -63,8 +49,9 @@ export default function UpcomingView() {
       return;
     }
     setSearchError("");
-    setApplied(form);
     setSelectedId(null);
+    if (JSON.stringify(form) === JSON.stringify(applied)) query.reload();
+    else setApplied(form);
   };
 
   const requireSelection = (action: (id: string) => void) => {
@@ -75,26 +62,24 @@ export default function UpcomingView() {
 
   const columns: AdminColumn<AdminMovie>[] = [
     { key: "movieTitle", header: "作品名", render: (m) => <span className="font-medium text-white">{m.movieTitle}</span> },
-    { key: "releaseDate", header: "公開日", render: (m) => m.releaseDate.replace(/-/g, "/") },
-    { key: "releaseEndDate", header: "公開終了日", render: (m) => m.releaseEndDate.replace(/-/g, "/") },
-    { key: "format", header: "上映形式", render: (m) => m.formats.join(" / ") },
-    { key: "showCount", header: "上映回数", render: (m) => `${countShowsOfMovie(m.movieId)}回` },
+    { key: "releaseDate", header: "公開日", render: (m) => slashDate(m.releaseDate) },
+    { key: "releaseEndDate", header: "公開終了日", render: (m) => slashDate(m.releaseEndDate) },
+    { key: "format", header: "上映形式", render: (m) => (m.formats.length > 0 ? m.formats.join(" / ") : "-") },
+    { key: "showCount", header: "上映回数", render: (m) => `${m.showCount}回` },
     {
       key: "profileStatus",
       header: "作品情報",
-      render: (m) => {
-        const missing = getMissingProfileItems(m);
-        return missing.length === 0 ? (
+      render: (m) =>
+        m.missingItems.length === 0 ? (
           <AdminStatusBadge status="登録済" />
         ) : (
           <div className="space-y-1">
             <AdminStatusBadge status="不足あり" />
-            <p className="text-[11px] text-[#f87171]">{missing.join("・")}</p>
+            <p className="text-[11px] text-[#f87171]">{m.missingItems.join("・")}</p>
           </div>
-        );
-      },
+        ),
     },
-    { key: "showStatus", header: "上映回準備", render: (m) => <AdminStatusBadge status={getShowPreparation(countShowsOfMovie(m.movieId))} /> },
+    { key: "showStatus", header: "上映回準備", render: (m) => <AdminStatusBadge status={m.showStatus} /> },
     { key: "staffNote", header: "担当メモ", render: (m) => <span className="text-[12px] text-gray-400">{m.staffNote || "-"}</span> },
   ];
 
@@ -122,8 +107,12 @@ export default function UpcomingView() {
         </AdminField>
       </AdminSearchPanel>
 
+      {query.error && <AdminLoadError message={query.error} onReload={query.reload} />}
+
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] text-gray-400">{rows.length}件（公開日順）</p>
+        <p className="text-[13px] text-gray-400">
+          {query.loading ? <span className="animate-pulse">読み込み中...</span> : query.error ? "-" : `${rows.length}件（公開日順）`}
+        </p>
         <div className="flex flex-wrap items-center gap-2">
           {selectError && <span className="admin-field-error mt-0">{selectError}</span>}
           <AdminButton onClick={() => requireSelection(() => setDetailOpen(true))}>作品詳細</AdminButton>
@@ -151,6 +140,7 @@ export default function UpcomingView() {
           setSelectedId(id);
           setSelectError("");
         }}
+        emptyMessage={query.loading ? "読み込み中..." : query.error ? "取得に失敗したため表示できません。" : ADMIN_MESSAGES.noData}
       />
 
       <AdminDialog

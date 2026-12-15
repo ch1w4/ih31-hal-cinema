@@ -12,22 +12,12 @@ import AdminField, { inputClass } from "@/components/admin/AdminField";
 import AdminButton from "@/components/admin/AdminButton";
 import AdminNotice from "@/components/admin/AdminNotice";
 import AdminSeatGrid from "@/components/admin/AdminSeatGrid";
+import AdminLoadError from "@/components/admin/AdminLoadError";
 import { ADMIN_MESSAGES } from "@/lib/adminMessages";
-import {
-  adminScreens,
-  countSeats,
-  createSeatLayout,
-  EQUIPMENT_OPTIONS,
-  findDuplicateSeatIds,
-  FORMAT_OPTIONS,
-  getAdminScreen,
-  getLockedSeatIds,
-  OPERATION_STATUS_OPTIONS,
-  seatIdOf,
-  type Format,
-  type SeatCellType,
-  type SeatLayout,
-} from "@/lib/adminMockData";
+import { EQUIPMENT_OPTIONS, FORMAT_OPTIONS, OPERATION_STATUS_OPTIONS, type Format, type SeatCellType, type SeatLayout } from "@/lib/adminConstants";
+import { AdminApiError, createScreen, fetchScreen, updateScreen, type AdminScreenDetail } from "@/lib/adminApi";
+import { useAdminQuery } from "@/lib/useAdminQuery";
+import { countSeats, createSeatLayout, findDuplicateSeatIds, parseSeatId, seatIdOf } from "@/lib/adminUtils";
 
 const MAX_ROWS = 26; // 行記号 A〜Z
 const MAX_COLS = 40;
@@ -44,12 +34,38 @@ type FormValues = {
   operationStatus: string;
 };
 
-type Errors = Partial<Record<keyof FormValues | "seatLayout", string>>;
+type Errors = Partial<Record<keyof FormValues | "seatLayout" | "businessHours" | "maintenancePeriod" | "form", string>>;
 
 export default function ScreenForm({ screenId }: { screenId?: string }) {
+  const isEdit = !!screenId;
+  // 編集時は API から現在のスクリーン情報・座席配置・予約済み座席を取得してから表示する
+  const query = useAdminQuery(screenId ? `screen:${screenId}` : null, () => fetchScreen(screenId as string));
+
+  if (isEdit && (query.loading || query.error || !query.data)) {
+    const notFound = !query.loading && query.errorStatus === 404;
+    return (
+      <>
+        <AdminPageHeader title="スクリーン編集" screenNo={9} />
+        {query.loading ? (
+          <div className="text-sm text-gray-400 animate-pulse">読み込み中...</div>
+        ) : notFound ? (
+          <AdminNotice tone="error" className="mb-4">
+            {query.error}
+          </AdminNotice>
+        ) : (
+          <AdminLoadError message={query.error} onReload={query.reload} className="mb-4" />
+        )}
+        {!query.loading && <AdminButton href="/admin/screens">スクリーン管理へ戻る</AdminButton>}
+      </>
+    );
+  }
+
+  return <ScreenFormBody screenId={screenId} original={query.data ?? undefined} />;
+}
+
+function ScreenFormBody({ screenId, original }: { screenId?: string; original?: AdminScreenDetail }) {
   const router = useRouter();
   const isEdit = !!screenId;
-  const original = screenId ? getAdminScreen(screenId) : undefined;
 
   const [values, setValues] = useState<FormValues>(
     original
@@ -69,21 +85,10 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
   const [colsInput, setColsInput] = useState(String(original?.seatLayout.cols ?? 12));
   const [errors, setErrors] = useState<Errors>({});
   const [layoutMessage, setLayoutMessage] = useState("");
-
-  // 予約・販売済みの座席（編集時のみ）
-  const lockedSeats = useMemo(() => (screenId ? getLockedSeatIds(screenId) : new Set<string>()), [screenId]);
-
-  if (isEdit && !original) {
-    return (
-      <>
-        <AdminPageHeader title="スクリーン編集" screenNo={9} />
-        <AdminNotice tone="error" className="mb-4">
-          {ADMIN_MESSAGES.notFound("スクリーン")}
-        </AdminNotice>
-        <AdminButton href="/admin/screens">スクリーン管理へ戻る</AdminButton>
-      </>
-    );
-  }
+  const [submitting, setSubmitting] = useState(false);
+  // 予約・販売済みの座席（編集時のみ。保存時に 409 で返ってきた座席も加える）
+  const [extraLocked, setExtraLocked] = useState<string[]>([]);
+  const lockedSeats = useMemo(() => new Set([...(original?.lockedSeatIds ?? []), ...extraLocked]), [original, extraLocked]);
 
   const set = (key: "screenNo" | "screenName" | "businessHoursStart" | "businessHoursEnd" | "operationStatus") => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setValues((v) => ({ ...v, [key]: e.target.value }));
@@ -115,8 +120,8 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
     }
     // 予約・販売済みの座席が配置から外れる場合は生成しない
     const dropped = [...lockedSeats].filter((id) => {
-      const [rowL, colN] = id.split("-");
-      return rowL.charCodeAt(0) - 65 >= rows || Number(colN) > cols;
+      const [r, c] = parseSeatId(id);
+      return r >= rows || c >= cols;
     });
     if (dropped.length > 0) {
       setLayoutMessage(`${ADMIN_MESSAGES.seatLocked(dropped.slice(0, 3).join("、") + (dropped.length > 3 ? " ほか" : ""))}（配置から外せません）`);
@@ -144,10 +149,10 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
     const e: Errors = {};
     if (!values.screenNo) e.screenNo = ADMIN_MESSAGES.required("スクリーン番号");
     else if (!/^\d+$/.test(values.screenNo) || Number(values.screenNo) < 1) e.screenNo = "スクリーン番号は1以上の整数で入力してください。";
-    else if (adminScreens.some((s) => s.screenNo === Number(values.screenNo) && s.screenId !== screenId)) e.screenNo = ADMIN_MESSAGES.screenNoDuplicate;
+    // スクリーン番号の重複は API 側で確認する（項目別エラーで返る）
     if (!values.screenName.trim()) e.screenName = ADMIN_MESSAGES.required("スクリーン名");
     if (values.formats.length === 0) e.formats = ADMIN_MESSAGES.requiredSelect("上映形式");
-    if (values.businessHoursStart && values.businessHoursEnd && values.businessHoursStart >= values.businessHoursEnd && values.businessHoursEnd !== "00:00") {
+    if (values.businessHoursStart && values.businessHoursEnd && values.businessHoursStart >= values.businessHoursEnd) {
       e.businessHoursEnd = ADMIN_MESSAGES.businessHoursRange;
     }
     if (!values.operationStatus) e.operationStatus = ADMIN_MESSAGES.requiredSelect("稼働状態");
@@ -157,36 +162,53 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
       const dup = findDuplicateSeatIds(layout);
       if (dup.length > 0) e.seatLayout = ADMIN_MESSAGES.seatIdDuplicate(dup);
       const broken = [...lockedSeats].find((id) => {
-        const [rowL, colN] = id.split("-");
-        return layout.cells[rowL.charCodeAt(0) - 65]?.[Number(colN) - 1] !== "seat";
+        const [r, c] = parseSeatId(id);
+        return layout.cells[r]?.[c] !== "seat";
       });
       if (broken) e.seatLayout = ADMIN_MESSAGES.seatLocked(broken);
     }
     return e;
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const found = validate();
     setErrors(found);
-    if (Object.values(found).some(Boolean)) return;
+    if (Object.values(found).some(Boolean) || !layout) return;
 
-    // API 未連携のため送信内容をログ出力するだけ
-    console.log(isEdit ? "[admin] スクリーン更新" : "[admin] スクリーン登録", {
-      screenId: screenId ?? "(新規)",
-      screenNo: Number(values.screenNo),
-      screenName: values.screenName,
+    const input = {
+      screenNo: values.screenNo,
+      screenName: values.screenName.trim(),
       formats: values.formats,
       equipment: values.equipment,
       businessHours: { start: values.businessHoursStart, end: values.businessHoursEnd },
       operationStatus: values.operationStatus,
+      // 点検期間は画面に入力欄が無いため、編集時は現在の値をそのまま送る（null だと点検期間が消えるため）
+      maintenancePeriod: original?.maintenancePeriod ?? null,
       seatLayout: layout,
-      seatCount: layout ? countSeats(layout) : 0,
-    });
-    router.push(`/admin/screens?saved=${isEdit ? "updated" : "created"}`);
+    };
+    setSubmitting(true);
+    try {
+      if (isEdit) await updateScreen(screenId as string, input);
+      else await createScreen(input);
+      router.push(`/admin/screens?saved=${isEdit ? "updated" : "created"}`);
+    } catch (err) {
+      setSubmitting(false);
+      if (err instanceof AdminApiError) {
+        const { businessHours, ...fields } = err.fields;
+        setErrors({ ...fields, businessHoursEnd: businessHours, form: err.message });
+        // 保存直前に予約された座席があれば、変更不可の座席として表示に加える
+        const locked = err.extra.lockedSeatIds;
+        if (Array.isArray(locked)) setExtraLocked(locked.map(String));
+      } else {
+        setErrors({ form: ADMIN_MESSAGES.saveError });
+      }
+    }
   };
 
   const hasErrors = Object.values(errors).some(Boolean);
+  const hiddenFieldError = errors.maintenancePeriod;
 
   return (
     <>
@@ -198,7 +220,10 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
 
       {hasErrors && (
         <AdminNotice tone="error" className="mb-5">
-          入力内容に誤りがあります。各項目のメッセージを確認してください。
+          {errors.form && Object.keys(errors).filter((k) => k !== "form" && errors[k as keyof Errors]).length === 0
+            ? errors.form
+            : "入力内容に誤りがあります。各項目のメッセージを確認してください。"}
+          {hiddenFieldError && <div>{hiddenFieldError}</div>}
         </AdminNotice>
       )}
 
@@ -220,7 +245,7 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
               ))}
             </div>
           </AdminField>
-          <AdminField label="設備（複数選択）">
+          <AdminField label="設備（複数選択）" error={errors.equipment}>
             <div className="flex flex-wrap gap-2" role="group" aria-label="設備">
               {EQUIPMENT_OPTIONS.map((eq) => (
                 <label key={eq} className={`admin-chip ${values.equipment.includes(eq) ? "admin-chip-active" : ""}`}>
@@ -308,9 +333,11 @@ export default function ScreenForm({ screenId }: { screenId?: string }) {
         </section>
 
         <div className="flex justify-end gap-2">
-          <AdminButton href="/admin/screens">キャンセル</AdminButton>
-          <AdminButton type="submit" variant="primary">
-            保存
+          <AdminButton href="/admin/screens" disabled={submitting}>
+            キャンセル
+          </AdminButton>
+          <AdminButton type="submit" variant="primary" disabled={submitting}>
+            {submitting ? "保存中..." : "保存"}
           </AdminButton>
         </div>
       </form>

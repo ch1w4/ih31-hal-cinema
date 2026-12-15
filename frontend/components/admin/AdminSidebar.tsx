@@ -8,7 +8,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { ADMIN_MOCK_USER } from "@/lib/adminMockData";
+import { HAS_SEAT_PERMISSION_TOKEN } from "@/lib/adminApi";
 
 const navItems = [
   { href: "/admin", label: "ダッシュボード" },
@@ -68,8 +68,9 @@ export default function AdminSidebar() {
 
         <div className="mt-auto pt-5">
           <div className="mb-3 rounded-md border border-[#333] bg-[#161616] px-3 py-2 text-[12px] text-gray-400">
-            <div className="text-[#d9d9d9]">{ADMIN_MOCK_USER.name}</div>
-            <div>権限：{ADMIN_MOCK_USER.isPrivileged ? "予約・座席の変更可" : "閲覧・登録・更新のみ"}</div>
+            {/* 管理者ログイン未実装のため、開発用トークンの設定状況を表示している */}
+            <div className="text-[#d9d9d9]">管理者（開発用）</div>
+            <div>権限：{HAS_SEAT_PERMISSION_TOKEN ? "予約・座席の変更可" : "閲覧・登録・更新のみ"}</div>
           </div>
           <Link href="/" className="sidebar-login-item">
             ユーザーサイトへ

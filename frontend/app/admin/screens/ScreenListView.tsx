@@ -1,10 +1,10 @@
 // スクリーン管理（設計書 No.8）画面本体
-// スクリーン番号・稼働状態・上映形式で絞り込み、スクリーンの一覧を表示する
-// 稼働停止・再開は、影響する上映回数・予約数を確認ダイアログで表示してから切り替える（モックのため画面上の状態のみ変更）
+// スクリーン番号・稼働状態・上映形式で絞り込み、スクリーンの一覧を表示する（GET /api/admin/screens）
+// 稼働停止・再開は、影響する上映回数・予約数（GET .../impact）を確認ダイアログで表示してから切り替える（PATCH .../status）
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminPageHeader from "@/components/admin/AdminPageHeader";
 import AdminSearchPanel from "@/components/admin/AdminSearchPanel";
@@ -13,49 +13,51 @@ import AdminDataTable, { type AdminColumn } from "@/components/admin/AdminDataTa
 import AdminButton from "@/components/admin/AdminButton";
 import AdminStatusBadge from "@/components/admin/AdminStatusBadge";
 import AdminNotice from "@/components/admin/AdminNotice";
+import AdminLoadError from "@/components/admin/AdminLoadError";
 import { AdminConfirmDialog } from "@/components/admin/AdminDialog";
 import { ADMIN_MESSAGES } from "@/lib/adminMessages";
-import {
-  adminScreens,
-  adminShows,
-  countSeats,
-  FORMAT_OPTIONS,
-  getScreenImpact,
-  OPERATION_STATUS_OPTIONS,
-  todayStr,
-  type AdminScreen,
-  type OperationStatus,
-} from "@/lib/adminMockData";
+import { FORMAT_OPTIONS, OPERATION_STATUS_OPTIONS, type OperationStatus } from "@/lib/adminConstants";
+import { changeScreenStatus, errorMessage, fetchScreenImpact, fetchScreens, fetchShowings, type AdminScreen } from "@/lib/adminApi";
+import { useAdminQuery } from "@/lib/useAdminQuery";
+import { todayStr } from "@/lib/adminUtils";
 
 type Conditions = { screenNoSearch: string; operationStatus: string; formatSearch: string };
 const EMPTY: Conditions = { screenNoSearch: "", operationStatus: "", formatSearch: "" };
 
+type Impact = { showCount: number; reservationCount: number };
+
 export default function ScreenListView({ saved }: { saved?: string }) {
   const router = useRouter();
-  // 稼働状態の切替を画面上で反映するため、モックデータのコピーを state で持つ
-  const [screens, setScreens] = useState<AdminScreen[]>(adminScreens);
   const [form, setForm] = useState<Conditions>(EMPTY);
   const [applied, setApplied] = useState<Conditions>(EMPTY);
+  const [searchError, setSearchError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectError, setSelectError] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [impact, setImpact] = useState<Impact | null>(null);
+  const [impactError, setImpactError] = useState("");
+  const [changing, setChanging] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState(saved === "created" ? ADMIN_MESSAGES.created : saved === "updated" ? ADMIN_MESSAGES.updated : "");
 
-  const rows = useMemo(
-    () =>
-      screens
-        .filter((s) => !applied.screenNoSearch.trim() || String(s.screenNo).includes(applied.screenNoSearch.trim()))
-        .filter((s) => !applied.operationStatus || s.operationStatus === applied.operationStatus)
-        .filter((s) => !applied.formatSearch || s.formats.includes(applied.formatSearch as AdminScreen["formats"][number]))
-        .sort((a, b) => a.screenNo - b.screenNo),
-    [screens, applied],
+  const query = useAdminQuery(`screens:${JSON.stringify(applied)}`, () =>
+    fetchScreens({ ...applied, screenNoSearch: applied.screenNoSearch.trim() }),
   );
+  const rows = query.data?.items ?? [];
 
-  const selected = screens.find((s) => s.screenId === selectedId);
-  const impact = selected ? getScreenImpact(selected.screenId) : { showCount: 0, reservationCount: 0 };
+  const selected = rows.find((s) => s.screenId === selectedId);
   const nextStatus: OperationStatus = selected?.operationStatus === "稼働中" ? "停止中" : "稼働中";
 
   const set = (key: keyof Conditions) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  const handleSearch = () => {
+    const no = form.screenNoSearch.trim();
+    if (no && !/^\d+$/.test(no)) return setSearchError("スクリーン番号は数字で入力してください。");
+    setSearchError("");
+    setSelectedId(null);
+    if (JSON.stringify(form) === JSON.stringify(applied)) query.reload();
+    else setApplied(form);
+  };
 
   const requireSelection = (action: (screen: AdminScreen) => void) => {
     if (!selected) return setSelectError(ADMIN_MESSAGES.selectRow("スクリーン"));
@@ -63,25 +65,50 @@ export default function ScreenListView({ saved }: { saved?: string }) {
     action(selected);
   };
 
-  const handleToggle = () => {
-    if (!selected) return;
-    console.log("[admin] スクリーン稼働状態変更", { screenId: selected.screenId, from: selected.operationStatus, to: nextStatus });
-    setScreens((list) => list.map((s) => (s.screenId === selected.screenId ? { ...s, operationStatus: nextStatus } : s)));
-    setConfirmOpen(false);
-    setNotice(`${selected.screenName} を「${nextStatus}」にしました。`);
+  // 稼働停止・再開の確認：影響する上映回数・予約数を取得してからダイアログを開く
+  const openConfirm = (screen: AdminScreen) => {
+    setImpact(null);
+    setImpactError("");
+    setActionError("");
+    setConfirmOpen(true);
+    fetchScreenImpact(screen.screenId)
+      .then((res) => setImpact({ showCount: res.showCount, reservationCount: res.reservationCount }))
+      .catch((e) => setImpactError(errorMessage(e, ADMIN_MESSAGES.loadError)));
   };
 
-  // 座席状況：そのスクリーンの直近の上映回を開く（無ければ上映回選択から）
-  const openSeats = (screen: AdminScreen) => {
-    const today = todayStr();
-    const next = adminShows.find((s) => s.screenId === screen.screenId && s.showDate >= today && s.showStatus !== "上映終了");
-    router.push(next ? `/admin/seats?showId=${next.showId}` : "/admin/seats");
+  const handleToggle = async () => {
+    if (!selected || changing) return;
+    setChanging(true);
+    setActionError("");
+    try {
+      // currentStatus：確認時に見ていた状態。他の人が先に変更していたら 409 になり、一覧を取り直す
+      await changeScreenStatus(selected.screenId, { operationStatus: nextStatus, currentStatus: selected.operationStatus, reason: "" });
+      setConfirmOpen(false);
+      setNotice(`${selected.screenName} を「${nextStatus}」にしました。`);
+      query.reload();
+    } catch (e) {
+      setActionError(errorMessage(e, ADMIN_MESSAGES.saveError));
+      query.reload();
+    } finally {
+      setChanging(false);
+    }
+  };
+
+  // 座席状況：そのスクリーンの直近（本日から1週間）の上映回を開く（無ければ上映回選択から）
+  const openSeats = async (screen: AdminScreen) => {
+    try {
+      const res = await fetchShowings({ showDate: todayStr(), viewMode: "week", screenId: screen.screenId });
+      const next = res.items.find((s) => s.showStatus !== "上映終了");
+      router.push(next ? `/admin/seats?showId=${next.showId}` : "/admin/seats");
+    } catch {
+      router.push("/admin/seats");
+    }
   };
 
   const columns: AdminColumn<AdminScreen>[] = [
     { key: "screenNo", header: "No.", render: (s) => <span className="font-medium text-white">{s.screenNo}</span> },
     { key: "screenName", header: "スクリーン名", render: (s) => s.screenName },
-    { key: "seatCount", header: "座席数", render: (s) => `${countSeats(s.seatLayout)}席` },
+    { key: "seatCount", header: "座席数", render: (s) => `${s.seatCount}席` },
     { key: "formats", header: "上映形式", render: (s) => s.formats.join(" / ") },
     { key: "equipment", header: "設備", render: (s) => <span className="text-[12px] text-gray-400">{s.equipment.join("、") || "-"}</span> },
     { key: "operationStatus", header: "稼働状態", render: (s) => <AdminStatusBadge status={s.operationStatus} /> },
@@ -110,13 +137,13 @@ export default function ScreenListView({ saved }: { saved?: string }) {
           {notice}
         </AdminNotice>
       )}
+      {actionError && !confirmOpen && (
+        <AdminNotice tone="error" className="mb-5" onClose={() => setActionError("")}>
+          {actionError}
+        </AdminNotice>
+      )}
 
-      <AdminSearchPanel
-        onSearch={() => {
-          setApplied(form);
-          setSelectedId(null);
-        }}
-      >
+      <AdminSearchPanel onSearch={handleSearch} error={searchError}>
         <AdminField label="スクリーン番号" htmlFor="screenNoSearch">
           <input id="screenNoSearch" name="screenNoSearch" inputMode="numeric" value={form.screenNoSearch} onChange={set("screenNoSearch")} className="admin-input" />
         </AdminField>
@@ -138,12 +165,16 @@ export default function ScreenListView({ saved }: { saved?: string }) {
         </AdminField>
       </AdminSearchPanel>
 
+      {query.error && <AdminLoadError message={query.error} onReload={query.reload} />}
+
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] text-gray-400">{rows.length}件</p>
+        <p className="text-[13px] text-gray-400">
+          {query.loading ? <span className="animate-pulse">読み込み中...</span> : query.error ? "-" : `${rows.length}件`}
+        </p>
         <div className="flex flex-wrap items-center gap-2">
           {selectError && <span className="admin-field-error mt-0">{selectError}</span>}
           <AdminButton onClick={() => requireSelection(openSeats)}>座席状況</AdminButton>
-          <AdminButton variant={selected?.operationStatus === "稼働中" ? "danger" : "secondary"} onClick={() => requireSelection(() => setConfirmOpen(true))}>
+          <AdminButton variant={selected?.operationStatus === "稼働中" ? "danger" : "secondary"} onClick={() => requireSelection(openConfirm)}>
             {selected && selected.operationStatus !== "稼働中" ? "稼働再開" : "稼働停止"}
           </AdminButton>
           <AdminButton variant="primary" onClick={() => requireSelection((s) => router.push(`/admin/screens/${s.screenId}/edit`))}>
@@ -162,13 +193,15 @@ export default function ScreenListView({ saved }: { saved?: string }) {
           setSelectedId(id);
           setSelectError("");
         }}
+        emptyMessage={query.loading ? "読み込み中..." : query.error ? "取得に失敗したため表示できません。" : ADMIN_MESSAGES.noData}
       />
 
       <AdminConfirmDialog
         open={confirmOpen && !!selected}
         title={nextStatus === "停止中" ? "稼働停止の確認" : "稼働再開の確認"}
-        confirmLabel={nextStatus === "停止中" ? "稼働停止する" : "稼働再開する"}
+        confirmLabel={changing ? "変更中..." : nextStatus === "停止中" ? "稼働停止する" : "稼働再開する"}
         danger={nextStatus === "停止中"}
+        confirmDisabled={changing || (!impact && !impactError)}
         onConfirm={handleToggle}
         onCancel={() => setConfirmOpen(false)}
       >
@@ -180,16 +213,18 @@ export default function ScreenListView({ saved }: { saved?: string }) {
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-md border border-[#2a2a2a] bg-[#0f0f0f] p-3">
                 <p className="text-[12px] text-gray-500">影響する上映回（本日以降）</p>
-                <p className="text-[20px] font-bold text-[#f5d678]">{impact.showCount}回</p>
+                <p className="text-[20px] font-bold text-[#f5d678]">{impact ? `${impact.showCount}回` : impactError ? "-" : "…"}</p>
               </div>
               <div className="rounded-md border border-[#2a2a2a] bg-[#0f0f0f] p-3">
                 <p className="text-[12px] text-gray-500">影響する予約</p>
-                <p className="text-[20px] font-bold text-[#f5d678]">{impact.reservationCount}件</p>
+                <p className="text-[20px] font-bold text-[#f5d678]">{impact ? `${impact.reservationCount}件` : impactError ? "-" : "…"}</p>
               </div>
             </div>
-            {nextStatus === "停止中" && impact.reservationCount > 0 && (
+            {impactError && <p className="text-[12px] text-[#f87171]">影響件数を取得できませんでした：{impactError}</p>}
+            {nextStatus === "停止中" && impact && impact.reservationCount > 0 && (
               <p className="text-[12px] text-[#f87171]">※ 予約済みのお客様への連絡・払い戻し対応は要件確認です。</p>
             )}
+            {actionError && <p className="admin-field-error">{actionError}</p>}
           </div>
         )}
       </AdminConfirmDialog>
