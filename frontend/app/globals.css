@@ -797,3 +797,431 @@ body.sidebar-collapsed .sidebar-toggle {
   font-size: 14px;
   letter-spacing: 0.15em;
 }
+
+/* =====================================================================
+   管理者画面（/admin 配下）専用スタイル
+   既存のユーザー向け画面と同じ配色（#0f0f0f / #121212 / #2a2a2a / #d9b35a）を使い、
+   既存クラスは書き換えずに admin- 接頭辞のクラスだけを追加している
+   ===================================================================== */
+
+/* 管理画面のメイン領域：md 以上では固定サイドバー（214px）の右側に置く */
+.admin-main {
+  background: #0f0f0f;
+  padding: 72px 18px 52px;
+}
+
+@media (min-width: 768px) {
+  .admin-main {
+    width: calc(100% - 214px);
+    margin-left: 214px;
+    padding: 28px 32px 52px;
+  }
+
+  /* md 以上ではサイドバーを常に表示し、開閉ボタンを隠す */
+  .sidebar.admin-sidebar.sidebar-closed {
+    transform: translateX(0);
+  }
+
+  .sidebar-toggle.admin-sidebar-toggle {
+    display: none;
+  }
+}
+
+.admin-sidebar {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.admin-sidebar-label {
+  margin: 4px 0 8px;
+  padding: 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+
+.admin-sidebar .sidebar-nav-item {
+  min-height: 38px;
+  font-size: 15px;
+}
+
+.admin-sidebar-disabled {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+  padding: 0 12px 0 16px;
+  border-left: 2px solid transparent;
+  color: #666;
+  font-size: 15px;
+  cursor: not-allowed;
+}
+
+/* パネル（検索フォーム枠・入力フォーム枠など） */
+.admin-panel {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: #141414;
+  padding: 20px;
+}
+
+/* フォーム部品：チケット購入画面の入力欄と同じトーン */
+.admin-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: #bdbdbd;
+  letter-spacing: 0.04em;
+}
+
+.admin-required {
+  margin-left: 6px;
+  font-size: 11px;
+  color: #f87171;
+}
+
+.admin-input {
+  width: 100%;
+  border: 1px solid #3a3a3a;
+  border-radius: 10px;
+  background: #0f0f0f;
+  padding: 9px 12px;
+  font-size: 14px;
+  color: #fff;
+  color-scheme: dark;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.admin-input::placeholder {
+  color: #6b7280;
+}
+
+.admin-input:focus {
+  outline: none;
+  border-color: #d9b35a;
+  box-shadow: 0 0 0 3px rgba(217, 179, 90, 0.2);
+}
+
+.admin-input:disabled,
+.admin-input[readonly] {
+  color: #9a9a9a;
+  background: #161616;
+}
+
+.admin-input-error {
+  border-color: #b91c1c;
+}
+
+.admin-field-error {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #f87171;
+}
+
+.admin-field-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #777;
+}
+
+/* 選択肢のチップ（複数選択・ラジオ）：チケット画面の日付選択ボタンと同じ見た目 */
+.admin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #3a3a3a;
+  border-radius: 999px;
+  background: #0f0f0f;
+  padding: 6px 14px;
+  font-size: 13px;
+  color: #d1d5db;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+
+.admin-chip:hover {
+  border-color: rgba(217, 179, 90, 0.6);
+}
+
+.admin-chip-active {
+  border-color: #d9b35a;
+  background: rgba(217, 179, 90, 0.15);
+  color: #f5d678;
+}
+
+/* ボタン：既存の .purchase-action を小さくして使うための補助クラス */
+.purchase-action.admin-action-compact {
+  flex: none;
+  min-height: 38px;
+  padding: 8px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.purchase-action.admin-action-small {
+  flex: none;
+  min-height: 30px;
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.purchase-action.admin-action-compact:disabled,
+.purchase-action.admin-action-small:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.admin-action-danger {
+  border: 1px solid #b91c1c;
+  color: #f87171;
+  background: #2a1a1a;
+}
+
+.admin-action-danger:hover:not(:disabled) {
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+/* 一覧テーブル */
+.admin-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: #121212;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.admin-table th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-color);
+  background: #161616;
+  color: #9ca3af;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  letter-spacing: 0.04em;
+}
+
+.admin-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #1f1f1f;
+  color: #e5e5e5;
+  vertical-align: middle;
+}
+
+.admin-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.admin-table tbody tr {
+  transition: background-color 0.15s ease;
+}
+
+.admin-table tbody tr:hover {
+  background: #1a1a1a;
+}
+
+.admin-table tbody tr.admin-row-selectable {
+  cursor: pointer;
+}
+
+.admin-table tbody tr.admin-row-selected {
+  background: rgba(217, 179, 90, 0.1);
+  box-shadow: inset 2px 0 0 #d9b35a;
+}
+
+.admin-table input[type="radio"] {
+  accent-color: #d9b35a;
+}
+
+/* ステータスバッジ：MovieCard のレーティング表示と同じ形 */
+.admin-badge {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  border: 1px solid;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.admin-badge-gold {
+  border-color: rgba(217, 179, 90, 0.45);
+  background: rgba(217, 179, 90, 0.1);
+  color: #f5d678;
+}
+
+.admin-badge-blue {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.1);
+  color: #93c5fd;
+}
+
+.admin-badge-red {
+  border-color: rgba(185, 28, 28, 0.7);
+  background: #2a1a1a;
+  color: #f87171;
+}
+
+.admin-badge-gray {
+  border-color: #3a3a3a;
+  background: #1a1a1a;
+  color: #a3a3a3;
+}
+
+/* お知らせ（完了・エラー・情報） */
+.admin-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.admin-notice-success {
+  border-color: rgba(217, 179, 90, 0.4);
+  background: rgba(217, 179, 90, 0.1);
+  color: #f5d678;
+}
+
+.admin-notice-error {
+  border-color: #b91c1c;
+  background: #2a1a1a;
+  color: #f87171;
+}
+
+.admin-notice-info {
+  border-color: #333;
+  background: #1a1a1a;
+  color: #bdbdbd;
+}
+
+/* 確認ダイアログ・詳細モーダル */
+.admin-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.admin-dialog {
+  width: 100%;
+  max-width: 520px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: #121212;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+}
+
+.admin-dialog-wide {
+  max-width: 760px;
+}
+
+/* 集計カード */
+.admin-stat-value {
+  font-size: 28px;
+  font-weight: 700;
+  color: #f5d678;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+/* 座席マップ（ユーザー向け座席選択画面の配色に合わせる：空席=グレー、販売済=青） */
+.admin-seat {
+  width: 22px;
+  height: 20px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 4px 4px 1px 1px;
+  font-size: 8px;
+  line-height: 20px;
+  color: transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+}
+
+.admin-seat:hover {
+  transform: translateY(-1px);
+}
+
+.admin-seat-empty {
+  background: #9ca3af;
+}
+
+.admin-seat-sold {
+  background: #3b82f6;
+}
+
+.admin-seat-reserved {
+  background: #d9b35a;
+}
+
+.admin-seat-stopped {
+  background: repeating-linear-gradient(45deg, #7f1d1d, #7f1d1d 3px, #3f0f0f 3px, #3f0f0f 6px);
+}
+
+.admin-seat-aisle {
+  background: transparent;
+  cursor: default;
+}
+
+/* 座席配置エディタでは通路セルを点線で表示する */
+.admin-seat-aisle-edit {
+  border: 1px dashed #333;
+  cursor: pointer;
+}
+
+.admin-seat-disabled {
+  background: #2a2a2a;
+  box-shadow: inset 0 0 0 1px #444;
+}
+
+.admin-seat-dim {
+  opacity: 0.2;
+}
+
+.admin-seat-selected {
+  outline: 2px solid #f6d77a;
+  outline-offset: 2px;
+}
+
+.admin-seat-locked {
+  box-shadow: inset 0 0 0 2px #f6d77a;
+}
+
+.admin-seat-legend {
+  display: inline-block;
+  width: 14px;
+  height: 12px;
+  border-radius: 3px 3px 1px 1px;
+  vertical-align: middle;
+}
+
+.admin-screen-bar {
+  margin: 0 auto 18px;
+  width: 70%;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #d9b35a, transparent);
+  box-shadow: 0 6px 18px rgba(217, 179, 90, 0.35);
+}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 
 type MovieRef = {
@@ -80,6 +81,8 @@ function MovieCards({ movies }: { movies?: MovieRef[] }) {
 }
 
 export default function Chatbot() {
+  // 管理画面（/admin 配下）ではチャットボットを表示しない
+  const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -142,6 +145,9 @@ export default function Chatbot() {
   const handleQuickAction = (text: string) => {
     setInput(text);
   };
+
+  // フックをすべて呼び出した後で判定する（フックの呼び出し順を変えないため）
+  if (pathname?.startsWith('/admin')) return null;
 
   return (
     <div
