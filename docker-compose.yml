@@ -34,7 +34,7 @@ services:
     container_name: halcinema-backend
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/halcinema
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/halcinema
       FLASK_ENV: development
       TZ: Asia/Tokyo
       # 公開ドメインが変わる環境では .env で上書きする（例:
@@ -42,6 +42,14 @@ services:
       # FRONTEND_URL=https://your-domain）
       OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-http://localhost:5000/auth/callback}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:-}
+      OLLAMA_RECOMMEND_URL: ${OLLAMA_RECOMMEND_URL:-http://host.docker.internal:11434}
+      OLLAMA_RECOMMEND_MODEL: ${OLLAMA_RECOMMEND_MODEL:-qwen2.5:3b}
+      COLAB_URL: ${COLAB_URL:-}
+      COLAB_API_TOKEN: ${COLAB_API_TOKEN:-}
+      COLAB_USE_YOUTUBE_HISTORY: ${COLAB_USE_YOUTUBE_HISTORY:-false}
     ports:
       - "5000:5000"
     depends_on:

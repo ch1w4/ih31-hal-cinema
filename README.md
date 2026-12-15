@@ -24,7 +24,7 @@
 | SQLAlchemy 2.x | ORM |
 | Alembic | DBマイグレーション |
 | Google OAuth 2.0 | 認証・YouTubeデータ取得 |
-| Google Colab + Ollama (qwen2.5:3b) | AI映画推薦生成 |
+| Ollama (qwen2.5:3b、Windows または Google Colab) | AI映画推薦生成 |
 | ngrok | Colab のAPIをローカルに公開 |
 
 ### インフラ
@@ -75,7 +75,7 @@ ih31-hal-cinema/
 │   ├── db/
 │   │   ├── schema.sql              # PostgreSQL DDL（19テーブル＋インデックス）
 │   │   ├── seed.sql                # 初期データ（券種・スクリーン・座席・ジャンル）
-│   │   └── movies_seed.sql         # 映画・キャンペーン・上映スケジュール
+│   │   └── movies_seed.sql         # 映画・キャンペーン
 │   ├── migrations/                 # Alembic マイグレーション
 │   ├── alembic.ini
 │   ├── requirements.txt
@@ -119,43 +119,63 @@ docker compose down -v
 
 ---
 
+### Google ログインの設定
+
+Google OAuth のクライアント ID とクライアントシークレットを取得し、リポジトリ直下の `.env` に設定します。Docker を使わない場合は、Flask プロセスの環境変数として設定します。
+
+```dotenv
+GOOGLE_CLIENT_ID=YOUR_GOOGLE_CLIENT_ID
+GOOGLE_CLIENT_SECRET=YOUR_GOOGLE_CLIENT_SECRET
+FLASK_SECRET_KEY=YOUR_RANDOM_SESSION_KEY
+```
+
+`FLASK_SECRET_KEY` には `python -c "import secrets; print(secrets.token_hex(32))"` で生成した値を使います。Google OAuth のリダイレクト URI の既定値は `http://localhost:5000/auth/callback` です。公開環境では `OAUTH_REDIRECT_URI` と `FRONTEND_URL` を設定してください。
+
+### AI映画推薦の起動
+
+#### Windows の Ollama を使う（Docker Compose の既定）
+
+Windows で Ollama を起動し、PowerShell でモデルを取得します。
+
+```powershell
+ollama pull qwen2.5:3b
+docker compose up -d backend frontend
+```
+
+Google ログイン後、上映中ページにおすすめが表示されます。推薦に使う YouTube の高評価動画と登録チャンネルのタイトルは、既定ではこの PC の Ollama に送られます。Docker を使わず Flask を起動する場合は、既定で `http://localhost:11434` に接続します。
+
+#### Google Colab を使う場合
+
+1. [推薦ノートブック](backend/colab_recommendation.ipynb) を Colab で開き、セル内の手順に沿って実行します。Colab Secrets に `NGROK_TOKEN` と自分で生成した `COLAB_API_TOKEN` を設定します。
+2. 実行時に [推薦モジュール](backend/recommendation.py) をアップロードします。
+3. 最後のセルに表示された HTTPS のベースURLと、Colabと同じAPIトークンを、リポジトリ直下の `.env` に設定します。
+
+```dotenv
+COLAB_URL=https://YOUR-ENDPOINT.ngrok-free.app
+COLAB_API_TOKEN=YOUR_PRIVATE_TOKEN
+```
+
+`docker compose up -d backend` で反映します。Colab では既定で作品候補を使って推薦します。`.env` に `COLAB_USE_YOUTUBE_HISTORY=true` を設定すると、YouTube の高評価動画と登録チャンネルのタイトルも送信します。Colab を再起動してURLが変わった場合は `.env` を更新してバックエンドを再作成します。
+
+
+---
+
 ### ローカルで起動（Docker不使用）
 
-#### 毎回の起動順序
+初回セットアップ後は PostgreSQL を起動し、別々の PowerShell で Flask と Next.js を起動します。
 
-**① PostgreSQL を起動**（初回はDB作成 → 下記「初回セットアップ」参照）
-
-**② Google Colab を実行する**
-
-ノートブックの全セルを実行し、最後に表示される URL をコピーする。
-```
-✅ APIサーバー起動成功！
-🔗 送信先URL: https://xxxx-xxxx.ngrok-free.dev/recommend
-```
-
-**③ Flask バックエンドを起動する**
 ```powershell
 cd backend
 venv\Scripts\activate
 python main.py
 ```
 
-**④ Colab の URL を Flask に登録する**
-```powershell
-Invoke-WebRequest -Uri "http://localhost:5000/set-colab-url" -Method POST -ContentType "application/json" -Body '{"url": "https://xxxx-xxxx.ngrok-free.dev"}'
-```
-
-**⑤ フロントエンドを起動する**
 ```powershell
 cd frontend
 npm run dev
 ```
 
-**⑥ ブラウザで `http://localhost:3000` を開いてGoogleログイン**
-
-> Colab を再起動したら URL が変わるので ②④ だけやり直す。
-
----
+ブラウザで `http://localhost:3000` を開いてログインします。
 
 #### 初回セットアップ
 
@@ -184,11 +204,7 @@ psql -U postgres -d halcinema -f backend/db/movies_seed.sql
 > DB接続先を変更する場合は環境変数 `DATABASE_URL` を設定する。
 > デフォルト: `postgresql://postgres:postgres@localhost:5432/halcinema`
 
-**Colab の事前設定**
-
-Colab の 🔑 Secrets に以下を登録する:
-| 名前 | 値 |
-|------|----|
+------|----|
 | `NGROK_TOKEN` | ngrok ダッシュボードで取得 |
 | `HF_TOKEN` | Hugging Face アクセストークン |
 
@@ -197,7 +213,7 @@ Colab の 🔑 Secrets に以下を登録する:
 ## AI映画推薦フロー
 
 ```
-ユーザー (ブラウザ)       Flask (localhost:5000)        Google Colab (ngrok)
+ユーザー (ブラウザ)       Flask (localhost:5000)        Windows / Google Colab
        │                          │                              │
        │── Googleログイン ──────► │                              │
        │                          │── DB から全映画取得           │
@@ -249,8 +265,8 @@ localStorage に保存されるキー:
 | GET | `/login` | Google OAuth ログイン開始 |
 | GET | `/auth/callback` | Google OAuth コールバック |
 | POST | `/auth/logout` | ログアウト |
-| POST | `/recommend/movies` | AI映画推薦（Colab連携） |
-| POST | `/set-colab-url` | Colab の ngrok URL を更新 |
+| POST | `/recommend/movies` | AI映画推薦（ローカル Ollama または Colab） |
+| POST | `/set-colab-url` | トークン認証付きで Colab のベースURLを更新 |
 
 ---
 
@@ -300,7 +316,7 @@ campaigns           キャンペーン・お知らせ
 - [x] 映画詳細からチケット購入ページへの遷移
 - [x] チケット購入フロー（7ステップUI・3種スクリーン対応座席マップ）
 - [x] Google OAuth ログイン・ログアウト
-- [x] AI映画推薦（Google Colab + Ollama連携）
+- [x] AI映画推薦（Ollama 連携）
 - [x] ログイン中はログイン/登録ボタンを非表示
 - [x] ログアウト時に推薦データをクリア
 - [x] PostgreSQL DB設計（19テーブル）
@@ -308,8 +324,8 @@ campaigns           キャンペーン・お知らせ
 - [x] 映画・キャンペーン・スケジュールデータのDB管理
 - [x] フロントエンドのデータソースをDB（Flask API）に移行
 - [x] Docker Compose によるコンテナ化
-- [x] スクリーン8館構成（大×3・中×2・小×3）、35スロット/日 × 12映画ローテーション
-- [x] 上映スケジュールの日次自動補完（起動時に今日〜今日+6日を常に維持）
+- [x] スクリーン8館構成（大×3・中×2・小×3）、1日最大35枠
+- [x] 上映スケジュールの日次自動補完（今日から7日間、各上映日の公開期間内の作品を割り当て）
 - [x] チケット購入：過去の日付・時間帯をグレーアウトして選択不可
 
 ## 今後の実装予定
