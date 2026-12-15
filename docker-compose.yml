@@ -18,6 +18,8 @@ services:
       - ./backend/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
       - ./backend/db/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql
       - ./backend/db/movies_seed.sql:/docker-entrypoint-initdb.d/03_movies_seed.sql
+      # 管理者機能用のカラム・テーブル追加（既存DBには psql で手動適用する。backend 起動時にも自動適用される）
+      - ./backend/db/admin_migration.sql:/docker-entrypoint-initdb.d/04_admin_migration.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d halcinema"]
       interval: 5s
@@ -42,6 +44,11 @@ services:
       # FRONTEND_URL=https://your-domain）
       OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-http://localhost:5000/auth/callback}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      # 管理API（/api/admin/*）の簡易認証用トークン（開発用。本番では必ず .env で推測されにくい値に変える）
+      #   ADMIN_TOKEN      : ヘッダ X-Admin-Token と一致しないと 401
+      #   ADMIN_SEAT_TOKEN : ヘッダ X-Admin-Seat-Token と一致したときだけ座席状態の変更・予約者名の表示を許可（それ以外は 403／マスキング）
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
+      ADMIN_SEAT_TOKEN: ${ADMIN_SEAT_TOKEN:-dev-admin-seat-token}
     ports:
       - "5000:5000"
     depends_on:
