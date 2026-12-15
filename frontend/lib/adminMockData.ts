@@ -636,7 +636,8 @@ export function getShowSeatData(showId: string): ShowSeatData {
     const h = hash01(`${showId}:rsv:${id}`);
     const ticketStatus: TicketStatus =
       status === "reserved" ? "未発券" : started ? (h < 0.9 ? "入場済" : "発券済") : h < 0.4 ? "発券済" : "未発券";
-    const no = `${showId.slice(2, 10)}${show.screenId.slice(2)}${pad(seq)}`;
+    // 上映回ID（日付・スクリーン番号・回）＋連番3桁で一意にする（例：R20261215101001）
+    const no = `${showId.slice(2).replace(/-/g, "")}${String(seq).padStart(3, "0")}`;
     result.reservations.push({
       reservationNo: `R${no}`,
       orderNo: `ORD${no}`,
