@@ -1,4 +1,5 @@
 import os
+from secrets import token_hex
 from flask import Flask, redirect, request, session, jsonify
 from flask_cors import CORS
 import requests
@@ -9,7 +10,7 @@ import random
 import string
 
 app = Flask(__name__)
-app.secret_key = "super_secret_random_key_12345"
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or token_hex(32)
 
 # DB初期化（PostgreSQL接続が通っていればテーブルを自動作成）
 try:
@@ -45,9 +46,7 @@ except Exception as e:
 
 # ==================================================
 # 上映日の自動ローテーション
-# refresh_showings() はプロセス起動時にしか実行されないため、
-# コンテナを再起動しないまま日付が変わると上映日が古いまま残ってしまう。
-# リクエストごとに「今日」をチェックし、日付が変わっていたら補完し直す。
+# 起動時に加えて、その日の最初のリクエストでも上映枠を補完する。
 # ==================================================
 _last_showings_refresh = None
 
@@ -59,7 +58,6 @@ def _refresh_showings_daily():
     today = date.today()
     if _last_showings_refresh == today:
         return
-    _last_showings_refresh = today
     try:
         from seed_data import refresh_showings
         db = _get_db()
@@ -69,13 +67,15 @@ def _refresh_showings_daily():
             db.close()
     except Exception as e:
         print(f"[refresh_showings] 自動更新エラー: {e}")
+    else:
+        _last_showings_refresh = today
 
 
 # Google OAuth 設定
 # OAUTH_REDIRECT_URI・FRONTEND_URL は公開ドメインに応じて .env で上書きする
 # （デプロイ先ごとに異なるため、docker-compose.yml には直接書かない）
-CLIENT_ID = "757540546817-41rbdtbel91le8956kri1nqpno7qmqq0.apps.googleusercontent.com"
-CLIENT_SECRET = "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"
+CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "http://localhost:5000/auth/callback")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 
@@ -98,6 +98,9 @@ def index():
 
 @app.route("/login")
 def login():
+    if not CLIENT_ID or not CLIENT_SECRET:
+        return jsonify({"error": "Google OAuth が設定されていません"}), 503
+
     params = {
         "client_id": CLIENT_ID,
         "redirect_uri": REDIRECT_URI,
@@ -112,6 +115,9 @@ def login():
 
 @app.route("/auth/callback")
 def callback():
+    if not CLIENT_ID or not CLIENT_SECRET:
+        return jsonify({"error": "Google OAuth が設定されていません"}), 503
+
     code = request.args.get("code")
     if not code:
         return jsonify({"error": "Authorization code not found"}), 400
@@ -223,22 +229,33 @@ def test_movie_rec():
 
 
 # ==================================================
-# Colab の ngrok URL（Colab 起動後に /set-colab-url で更新する）
-# *colabのターミナルでは/recommendまで表示されますが外してください
+# 映画推薦。Colab URL を設定した場合は外部の推薦サービスを使う。
 # ==================================================
-COLAB_URL = "https://human-dropbox-dividend.ngrok-free.dev"
+COLAB_URL = os.getenv("COLAB_URL", "").rstrip("/")
+COLAB_API_TOKEN = os.getenv("COLAB_API_TOKEN", "")
+OLLAMA_RECOMMEND_URL = os.getenv("OLLAMA_RECOMMEND_URL", "http://localhost:11434")
+OLLAMA_RECOMMEND_MODEL = os.getenv("OLLAMA_RECOMMEND_MODEL", "qwen2.5:3b")
 
 
 @app.route("/set-colab-url", methods=["POST"])
 def set_colab_url():
+    from hmac import compare_digest
+
     global COLAB_URL
-    body = request.json or {}
-    url = body.get("url", "").rstrip("/")
-    if not url:
-        return jsonify({"error": "url が空です"}), 400
+    authorization = request.headers.get("Authorization", "").encode()
+    if not COLAB_API_TOKEN or not compare_digest(authorization, f"Bearer {COLAB_API_TOKEN}".encode()):
+        return jsonify({"error": "Colab の設定には API トークンが必要です"}), 403
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("url"), str):
+        return jsonify({"error": "Colab の HTTPS ベースURLを指定してください"}), 400
+    url = body["url"].strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.path or parsed.query or parsed.fragment:
+        return jsonify({"error": "Colab の HTTPS ベースURLを指定してください"}), 400
+
     COLAB_URL = url
-    print(f"[colab] URL を更新: {COLAB_URL}")
-    return jsonify({"message": f"Colab URL を設定しました: {COLAB_URL}"})
+    return jsonify({"url": COLAB_URL})
 
 
 @app.route("/colab-url", methods=["GET"])
@@ -246,117 +263,95 @@ def get_colab_url():
     return jsonify({"url": COLAB_URL or None})
 
 
-# ==================================================
-# 映画推薦エンドポイント（フロントからJSONを受け取る）
-# ==================================================
+def _youtube_titles(access_token, resource, parameters):
+    try:
+        response = requests.get(
+            f"https://www.googleapis.com/youtube/v3/{resource}",
+            params={"part": "snippet", "maxResults": 20, **parameters},
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=5,
+        )
+        response.raise_for_status()
+        return [item["snippet"]["title"] for item in response.json().get("items", [])]
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return []
+
+
 @app.route("/recommend/movies", methods=["POST"])
 def recommend_movies():
-    try:
-        if "access_token" not in session:
-            return jsonify({"error": "Not authenticated"}), 401
+    from datetime import date
+    from models import Movie
+    from recommendation import recommend
 
-        if not COLAB_URL:
-            return jsonify({"error": "Colab が起動していません。Colab を実行してから /set-colab-url で URL を登録してください。"}), 503
+    access_token = session.get("access_token")
+    if not access_token:
+        return jsonify({"error": "Not authenticated"}), 401
+    if COLAB_URL and not COLAB_API_TOKEN:
+        return jsonify({"error": "Colab の API トークンが設定されていません"}), 503
 
-        # 映画リストを DB から取得（フロントエンドからの body は不要）
-        try:
-            from models import Movie as MovieModel
-            from datetime import date as _date
-            db = _get_db()
-            try:
-                all_rows = db.query(MovieModel).order_by(MovieModel.ranking).all()
-                movies_list = [_movie_to_dict(m) for m in all_rows if m.release_date and m.release_date <= _date.today()]
-                coming = [_movie_to_dict(m) for m in all_rows if m.release_date and m.release_date > _date.today()]
-            finally:
-                db.close()
-        except Exception as e:
-            import traceback
-            print("❌❌❌ movies_list/coming の取得に失敗しました:", repr(e))
-            traceback.print_exc()
-            body = request.json or {}
-            movies_list = body.get("movies", [])
-            coming = body.get("comingSoonMovies", [])
-
-        # YouTubeデータを直接 Google API から取得
-        access_token = session["access_token"]
-        headers = {"Authorization": f"Bearer {access_token}"}
-        try:
-            likes = requests.get(
-                "https://www.googleapis.com/youtube/v3/videos",
-                params={"part": "snippet", "myRating": "like", "maxResults": 50},
-                headers=headers, timeout=5
-            ).json()
-        except Exception:
-            likes = {"items": []}
-        try:
-            subs = requests.get(
-                "https://www.googleapis.com/youtube/v3/subscriptions",
-                params={"part": "snippet", "mine": "true", "maxResults": 50},
-                headers=headers, timeout=5
-            ).json()
-        except Exception:
-            subs = {"items": []}
-
-        # Colab に渡す user_history
-        user_history = {
-            "liked_videos": [v.get("snippet", {}).get("title", "") for v in likes.get("items", [])][:20],
-            "subscriptions": [v.get("snippet", {}).get("title", "") for v in subs.get("items", [])][:20],
-        }
-
-        # 候補映画リスト（最大15本）
-        all_movies = {m["id"]: m for m in movies_list + coming}
-        movie_list = [
-            {
-                "id": m["id"],
-                "title": m.get("title", ""),
-                "genre": m.get("genre", []),
-                "synopsis": (m.get("synopsis", "") or "")[:200],  # 長すぎるとColab側のトークン圧迫するので200字程度に切る
-            }
-            for m in (movies_list + coming)[:15]
-        ]
-
-        print(f"[colab] 推薦リクエスト送信 - 候補: {len(movie_list)}本")
-
-        # Colab の /recommend を呼ぶ
-        colab_res = requests.post(
-            f"{COLAB_URL}/recommend",
-            json={"user_history": user_history, "movie_list": movie_list},
-            timeout=180
+    today = date.today()
+    with _get_db() as db:
+        rows = (
+            db.query(Movie)
+            .filter(Movie.release_date != None, (Movie.end_date == None) | (Movie.end_date >= today))
+            .order_by(Movie.ranking, Movie.movie_id)
+            .all()
         )
-        colab_json = colab_res.json()
-        print(f"[colab] レスポンス: {colab_json}")
+        # 上映中の作品を優先し、残りの候補に上映予定の作品を含める。
+        rows.sort(key=lambda movie: movie.release_date > today)
+        movies = [_movie_to_dict(movie) for movie in rows[:15]]
 
-        if "error" in colab_json:
-            return jsonify({"error": colab_json["error"]}), 500
+    if not movies:
+        return jsonify({"reason": "", "recommended_movies": []})
 
-        rec_id = str(colab_json.get("recommended_movie_id", ""))
-        reason = colab_json.get("reason", "")
+    user_history = {"liked_videos": [], "subscriptions": []}
+    if not COLAB_URL or os.getenv("COLAB_USE_YOUTUBE_HISTORY", "false").lower() == "true":
+        user_history = {
+            "liked_videos": _youtube_titles(access_token, "videos", {"myRating": "like"}),
+            "subscriptions": _youtube_titles(access_token, "subscriptions", {"mine": "true"}),
+        }
+    synopsis_limit = 40 if COLAB_URL else 200
+    payload = {
+        "user_history": user_history,
+        "movie_list": [
+            {
+                "id": movie["id"], "title": movie["title"], "genre": movie["genre"],
+                "synopsis": movie["synopsis"][:synopsis_limit],
+            }
+            for movie in movies
+        ],
+    }
 
-        # 推薦された映画の詳細情報を付与
-        recommended = []
-        if rec_id in all_movies:
-            m = all_movies[rec_id]
-            recommended.append({
-                "id": m.get("id"),
-                "title": m.get("title"),
-                "genre": m.get("genre", []),
-                "posterColor": m.get("posterColor", "#666"),
-                "poster": m.get("poster", ""),
-                "score": 1.0,
-                "why": reason,
-            })
+    try:
+        if COLAB_URL:
+            response = requests.post(
+                f"{COLAB_URL}/recommend",
+                json=payload,
+                headers={"Authorization": f"Bearer {COLAB_API_TOKEN}"},
+                timeout=(5, 150),
+                allow_redirects=False,
+            )
+            response.raise_for_status()
+            selection = response.json()
+        else:
+            selection = recommend(payload, OLLAMA_RECOMMEND_URL, OLLAMA_RECOMMEND_MODEL)
 
-        return jsonify({
-            "reason": reason,
-            "recommended_movies": recommended,
-        })
+        movie_id = str(selection["recommended_movie_id"])
+        reason = selection["reason"]
+        candidate = next((movie for movie in movies if movie["id"] == movie_id), None)
+        if candidate is None or not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Invalid recommendation")
+    except requests.Timeout:
+        return jsonify({"error": "映画推薦サービスがタイムアウトしました"}), 504
+    except (requests.RequestException, KeyError, TypeError, ValueError) as error:
+        app.logger.warning("映画推薦に失敗しました (%s)", type(error).__name__)
+        return jsonify({"error": "映画推薦サービスに接続できないか、回答を取得できませんでした"}), 502
 
-    except requests.exceptions.Timeout:
-        return jsonify({"error": "Colab への接続がタイムアウトしました（180秒）"}), 504
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
+    movie = {key: candidate[key] for key in ("id", "title", "genre", "posterColor", "poster")}
+    return jsonify({
+        "reason": reason,
+        "recommended_movies": [{**movie, "score": 1.0, "why": reason}],
+    })
 
 
 # ============================================

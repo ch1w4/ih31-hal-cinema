@@ -10,39 +10,54 @@ import { fetchMovies } from "@/lib/api";
 export default function NowShowingPage() {
   const [movies, setMovies] = useState<Movie[]>([]);
   const [recommendedMovies, setRecommendedMovies] = useState<RecommendedMovie[]>([]);
-  const [userInfo, setUserInfo] = useState<any>(null);
+  const [userInfo, setUserInfo] = useState<{ name?: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [recommendationStatus, setRecommendationStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [recommendationAttempt, setRecommendationAttempt] = useState(0);
 
   useEffect(() => {
-    fetchMovies().then((all) => {
-      setMovies(all);
-      try {
-        const stored = localStorage.getItem("recommendedMovies");
-        if (stored) {
-          const raw: { id: string; score: number; why: string }[] = JSON.parse(stored);
-          const converted: RecommendedMovie[] = raw
-            .map((item): RecommendedMovie | null => {
-              const movie = all.find((m) => m.id === item.id);
-              if (!movie) return null;
-              return {
-                id: movie.id,
-                title: movie.title,
-                genre: movie.genre,
-                posterColor: movie.posterColor,
-                poster: movie.poster,
-                score: item.score,
-                why: item.why,
-              };
-            })
-            .filter((m): m is RecommendedMovie => m !== null);
-          setRecommendedMovies(converted);
-        }
-        const user = localStorage.getItem("userInfo");
-        if (user) setUserInfo(JSON.parse(user));
-      } catch {}
-      setLoading(false);
-    });
+    fetchMovies().then(setMovies).finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    const storedUser = localStorage.getItem("userInfo");
+    if (!storedUser) return;
+
+    try {
+      setUserInfo(JSON.parse(storedUser));
+      const cached: RecommendedMovie[] = JSON.parse(localStorage.getItem("recommendedMovies") ?? "[]");
+      if (recommendationAttempt === 0 && cached.length > 0) {
+        setRecommendedMovies(cached);
+        return;
+      }
+    } catch {
+      localStorage.removeItem("recommendedMovies");
+    }
+
+    const controller = new AbortController();
+    setRecommendationStatus("loading");
+
+    async function loadRecommendation() {
+      try {
+        const response = await fetch("/backend/recommend/movies", {
+          method: "POST",
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Recommendation unavailable");
+        const data: { recommended_movies: RecommendedMovie[] } = await response.json();
+        if (controller.signal.aborted || localStorage.getItem("userInfo") !== storedUser) return;
+
+        localStorage.setItem("recommendedMovies", JSON.stringify(data.recommended_movies));
+        setRecommendedMovies(data.recommended_movies);
+        setRecommendationStatus("idle");
+      } catch {
+        if (!controller.signal.aborted) setRecommendationStatus("error");
+      }
+    }
+
+    void loadRecommendation();
+    return () => controller.abort();
+  }, [recommendationAttempt]);
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-white">
@@ -50,7 +65,19 @@ export default function NowShowingPage() {
 
       <main className="mx-auto max-w-[1280px] px-4 pb-12 pt-6 md:px-8">
 
-        {recommendedMovies.length > 0 && !loading && (
+        {recommendationStatus === "loading" && (
+          <p role="status" className="mb-6 text-sm text-gray-300">おすすめ映画を生成しています...</p>
+        )}
+        {recommendationStatus === "error" && (
+          <div role="status" className="mb-6 flex flex-wrap items-center gap-3 text-sm text-gray-300">
+            <p>おすすめ映画を取得できませんでした。</p>
+            <button type="button" className="text-[#f5d678] underline" onClick={() => setRecommendationAttempt((attempt) => attempt + 1)}>
+              再試行
+            </button>
+          </div>
+        )}
+
+        {recommendedMovies.length > 0 && (
           <section className="mb-8">
             <div className="mb-4 flex items-center justify-between border-b border-[#2a2a2a] pb-3">
               <div className="flex items-center gap-3">
@@ -61,6 +88,14 @@ export default function NowShowingPage() {
                   {userInfo?.name ? `${userInfo.name}さんへのおすすめ` : "あなたへのおすすめ"}
                 </h2>
               </div>
+              <button
+                type="button"
+                className="text-xs text-[#f5d678] underline disabled:opacity-50"
+                disabled={recommendationStatus === "loading"}
+                onClick={() => setRecommendationAttempt((attempt) => attempt + 1)}
+              >
+                おすすめを更新
+              </button>
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {recommendedMovies.slice(0, 4).map((movie) => (

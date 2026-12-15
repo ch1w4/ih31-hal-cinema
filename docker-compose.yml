@@ -36,7 +36,7 @@ services:
     container_name: halcinema-backend
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/halcinema
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/halcinema
       FLASK_ENV: development
       TZ: Asia/Tokyo
       # 公開ドメインが変わる環境では .env で上書きする（例:
@@ -49,6 +49,14 @@ services:
       #   ADMIN_SEAT_TOKEN : ヘッダ X-Admin-Seat-Token と一致したときだけ座席状態の変更・予約者名の表示を許可（それ以外は 403／マスキング）
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin-token}
       ADMIN_SEAT_TOKEN: ${ADMIN_SEAT_TOKEN:-dev-admin-seat-token}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:-}
+      OLLAMA_RECOMMEND_URL: ${OLLAMA_RECOMMEND_URL:-http://host.docker.internal:11434}
+      OLLAMA_RECOMMEND_MODEL: ${OLLAMA_RECOMMEND_MODEL:-qwen2.5:3b}
+      COLAB_URL: ${COLAB_URL:-}
+      COLAB_API_TOKEN: ${COLAB_API_TOKEN:-}
+      COLAB_USE_YOUTUBE_HISTORY: ${COLAB_USE_YOUTUBE_HISTORY:-false}
     ports:
       - "5000:5000"
     depends_on:

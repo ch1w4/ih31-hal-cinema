@@ -2,64 +2,121 @@
 DB が空のときに自動でシードデータを投入する。
 main.py の init_db() から呼ばれる。
 """
-from datetime import date, timedelta, time
+from collections import Counter
+from datetime import date, datetime, timedelta, time
 
 
 def refresh_showings(db):
-    """
-    起動のたびに呼ばれ、今日〜今日+6日の上映を補完し、過去日の上映を削除する。
-    """
-    from models import Screen, Showing
+    """各上映日の公開期間に合わせて、今日から7日分の上映枠を補完する。"""
+    from models import Booking, BookingSeat, Movie, Screen, Showing
     from sqlalchemy import text
 
-    today = date.today()
-    cutoff = today + timedelta(days=7)
+    now = datetime.now()
+    today = now.date()
+    last_day = today + timedelta(days=6)
 
-    # 過去の上映を削除
-    db.query(Showing).filter(Showing.show_date < today).delete()
+    # 補完処理同士と、予約による上映枠の参照確定を直列化する。
+    db.execute(text("LOCK TABLE showings IN EXCLUSIVE MODE"))
+    screens = {screen.name: screen.screen_id for screen in db.query(Screen).all()}
+    slots = []
+    for label, count, times in (
+        ("大", 3, (time(8), time(10, 30), time(13, 30), time(16, 30), time(19, 30))),
+        ("中", 2, (time(10), time(13), time(16), time(19))),
+        ("小", 3, (time(11), time(14), time(17), time(20))),
+    ):
+        for number in range(1, count + 1):
+            screen_id = screens.get(f"{label}スクリーン{number}")
+            if screen_id is not None:
+                slots.extend((screen_id, start_time) for start_time in times)
 
-    # スクリーン一覧を取得
-    screen_rows = db.query(Screen).all()
-    screens = {s.name: s for s in screen_rows}
-    if not screens:
-        db.commit()
-        return
-
-    L1 = screens.get("大スクリーン1"); L2 = screens.get("大スクリーン2"); L3 = screens.get("大スクリーン3")
-    M1 = screens.get("中スクリーン1"); M2 = screens.get("中スクリーン2")
-    S1 = screens.get("小スクリーン1"); S2 = screens.get("小スクリーン2"); S3 = screens.get("小スクリーン3")
-    if not all([L1, L2, L3, M1, M2, S1, S2, S3]):
-        db.commit()
-        return
-
-    slots = [
-        (L1, time(8,0)),  (L1, time(10,30)), (L1, time(13,30)), (L1, time(16,30)), (L1, time(19,30)),
-        (L2, time(8,0)),  (L2, time(10,30)), (L2, time(13,30)), (L2, time(16,30)), (L2, time(19,30)),
-        (L3, time(8,0)),  (L3, time(10,30)), (L3, time(13,30)), (L3, time(16,30)), (L3, time(19,30)),
-        (M1, time(10,0)), (M1, time(13,0)),  (M1, time(16,0)),  (M1, time(19,0)),
-        (M2, time(10,0)), (M2, time(13,0)),  (M2, time(16,0)),  (M2, time(19,0)),
-        (S1, time(11,0)), (S1, time(14,0)),  (S1, time(17,0)),  (S1, time(20,0)),
-        (S2, time(11,0)), (S2, time(14,0)),  (S2, time(17,0)),  (S2, time(20,0)),
-        (S3, time(11,0)), (S3, time(14,0)),  (S3, time(17,0)),  (S3, time(20,0)),
-    ]
-
-    for delta in range(7):
-        d = today + timedelta(days=delta)
-        # その日に既に上映があればスキップ
-        if db.query(Showing).filter(Showing.show_date == d).count() > 0:
+    movies = (
+        db.query(Movie.movie_id, Movie.release_date, Movie.end_date)
+        .filter(Movie.release_date <= last_day)
+        .filter((Movie.end_date >= today) | (Movie.end_date == None))
+        .order_by(Movie.movie_id)
+        .all()
+    )
+    days = [today + timedelta(days=offset) for offset in range(7)]
+    eligible_movies = {
+        day: [
+            movie.movie_id for movie in movies
+            if movie.release_date <= day and (movie.end_date is None or movie.end_date >= day)
+        ]
+        for day in days
+    }
+    showings = (
+        db.query(Showing)
+        .filter(Showing.show_date.between(today, last_day))
+        .all()
+    )
+    showing_ids = [showing.showing_id for showing in showings]
+    booked_showing_ids = {
+        showing_id for (showing_id,) in db.query(Booking.showing_id)
+        .filter(Booking.showing_id.in_(showing_ids))
+    }
+    booked_showing_ids.update(
+        showing_id for (showing_id,) in db.query(BookingSeat.showing_id)
+        .filter(BookingSeat.showing_id.in_(showing_ids))
+    )
+    showings_by_day = {day: {} for day in days}
+    removed_showing_ids = []
+    for showing in showings:
+        day = showing.show_date
+        if day == today and showing.start_time <= now.time():
             continue
-        for i, (screen, start) in enumerate(slots):
-            mid = (i + delta) % 12 + 1
-            db.add(Showing(movie_id=mid, screen_id=screen.screen_id, show_date=d, start_time=start))
+        if showing.movie_id not in eligible_movies[day] and showing.showing_id not in booked_showing_ids:
+            removed_showing_ids.append(showing.showing_id)
+        else:
+            showings_by_day[day][showing.screen_id, showing.start_time] = showing
 
+    new_showings = []
+    for offset, day in enumerate(days):
+        movie_ids = eligible_movies[day]
+        if not movie_ids:
+            continue
+
+        day_slots = [slot for slot in slots if day != today or slot[1] > now.time()]
+        occupied_slots = showings_by_day[day]
+        scheduled_counts = Counter(showing.movie_id for showing in occupied_slots.values())
+        rotation_start = offset % len(movie_ids)
+        rotation = movie_ids[rotation_start:] + movie_ids[:rotation_start]
+        missing = [movie_id for movie_id in rotation if not scheduled_counts[movie_id]]
+        free_slots = [slot for slot in day_slots if slot not in occupied_slots]
+
+        # 空きが足りない日は、予約のない重複枠から1枠ずつ譲る。
+        if len(free_slots) < len(missing):
+            for slot in reversed(day_slots):
+                showing = occupied_slots.get(slot)
+                if showing is None or showing.showing_id in booked_showing_ids:
+                    continue
+                if scheduled_counts[showing.movie_id] <= 1:
+                    continue
+                removed_showing_ids.append(showing.showing_id)
+                scheduled_counts[showing.movie_id] -= 1
+                free_slots.append(slot)
+                if len(free_slots) == len(missing):
+                    break
+
+        missing_movies = iter(missing)
+        for index, (screen_id, start_time) in enumerate(free_slots):
+            new_showings.append(Showing(
+                movie_id=next(missing_movies, rotation[index % len(rotation)]),
+                screen_id=screen_id,
+                show_date=day,
+                start_time=start_time,
+            ))
+
+    if removed_showing_ids:
+        db.query(Showing).filter(Showing.showing_id.in_(removed_showing_ids)).delete()
+    db.add_all(new_showings)
     db.commit()
-    print(f"[refresh_showings] {today} 〜 {today + timedelta(days=6)} の上映を確認・補完しました。")
+    print(f"[refresh_showings] {today} 〜 {last_day} の上映を確認・補完しました。")
 
 
 def seed(db):
     from models import (
         Genre, CastMember, Movie, MovieGenre, MovieCast,
-        Screen, Seat, TicketType, Showing, Campaign
+        Screen, Seat, TicketType, Campaign
     )
 
     # 既にデータがあればスキップ
@@ -275,33 +332,6 @@ def seed(db):
         for cname in cnames:
             if cname in casts:
                 db.add(MovieCast(movie_id=m.movie_id, cast_id=casts[cname].cast_id))
-    db.flush()
-
-    # ──────────────────────────────────────────────
-    # 上映スケジュール（今日から7日間 × 8スクリーン × ローテーション）
-    # 35スロット/日 を12映画でローテーション → 各映画 約20回/7日
-    # ──────────────────────────────────────────────
-    L1 = screens["大スクリーン1"]; L2 = screens["大スクリーン2"]; L3 = screens["大スクリーン3"]
-    M1 = screens["中スクリーン1"]; M2 = screens["中スクリーン2"]
-    S1 = screens["小スクリーン1"]; S2 = screens["小スクリーン2"]; S3 = screens["小スクリーン3"]
-
-    # 35スロット定義: (screen, start_time)
-    slots = [
-        (L1, time(8,0)),  (L1, time(10,30)), (L1, time(13,30)), (L1, time(16,30)), (L1, time(19,30)),
-        (L2, time(8,0)),  (L2, time(10,30)), (L2, time(13,30)), (L2, time(16,30)), (L2, time(19,30)),
-        (L3, time(8,0)),  (L3, time(10,30)), (L3, time(13,30)), (L3, time(16,30)), (L3, time(19,30)),
-        (M1, time(10,0)), (M1, time(13,0)),  (M1, time(16,0)),  (M1, time(19,0)),
-        (M2, time(10,0)), (M2, time(13,0)),  (M2, time(16,0)),  (M2, time(19,0)),
-        (S1, time(11,0)), (S1, time(14,0)),  (S1, time(17,0)),  (S1, time(20,0)),
-        (S2, time(11,0)), (S2, time(14,0)),  (S2, time(17,0)),  (S2, time(20,0)),
-        (S3, time(11,0)), (S3, time(14,0)),  (S3, time(17,0)),  (S3, time(20,0)),
-    ]
-
-    for delta in range(7):
-        d = today + timedelta(days=delta)
-        for i, (screen, start) in enumerate(slots):
-            mid = (i + delta) % 12 + 1
-            db.add(Showing(movie_id=mid, screen_id=screen.screen_id, show_date=d, start_time=start))
     db.flush()
 
     # ──────────────────────────────────────────────
